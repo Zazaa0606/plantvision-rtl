@@ -1,0 +1,17 @@
+name: repo-check
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  spec-scaffold:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate repository layout and spec
+        run: python3 sw/scripts/check_repo.py
+      - name: Scope warning
+        run: echo 'Spec/scaffold check only, RTL sim/synth/demo not implemented.'
