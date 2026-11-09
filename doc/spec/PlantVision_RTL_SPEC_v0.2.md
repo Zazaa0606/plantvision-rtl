@@ -1,0 +1,272 @@
+# PLANTVISION RTL — ĐẶC TẢ KỸ THUẬT v0.2
+
+**Tên đề xuất:** Thiết kế bộ tăng tốc suy luận CNN nhận diện tình trạng bệnh lá cây tích hợp hiển thị VGA bằng SystemVerilog  
+**English:** PlantVision RTL — CNN Inference Accelerator with VGA Visualization  
+**Ngày cập nhật:** 07/11/2026  
+**Trạng thái:** **ĐÃ ĐƯỢC GIẢNG VIÊN DUYỆT VỀ HƯỚNG ĐỀ TÀI / SPEC CHƯA KHÓA**  
+**Phạm vi:** Thiết kế RTL và mô phỏng phần cứng ảo; không chế tạo silicon, không yêu cầu FPGA.  
+**Tài liệu nguồn:** Đề tài đồ án SystemVerilog (15 trang); repo Nông Lâm `README.md`, `DATA_SOURCES.md`, `AGENTS.md`, `CONTRIBUTING.md` (nhánh `main`, đọc ngày 07/11/2026).
+
+---
+
+
+## LỊCH SỬ THAY ĐỔI
+
+| Phiên bản | Trạng thái | Nội dung |
+|---|---|---|
+| v0.1 | Draft | Đề xuất hệ thống Tiny CNN + VGA, 32×32 RGB, phân loại sơ bộ 2 lớp, PPA 1/4 MAC. |
+| v0.2 | Hướng đề tài đã được giảng viên duyệt; spec còn draft kỹ thuật | Xác nhận phê duyệt ở mức chủ đề; bổ sung GitHub workflow, kiểm chứng chéo, Definition of Done và các gate dữ liệu/quantization. **Chưa tuyên bố đã khóa class mapping, kiến trúc hoặc accuracy.** |
+
+## QUẢN LÝ THAY ĐỔI VÀ CỘNG TÁC
+
+- Repo GitHub **riêng biệt**: `plantvision-rtl` (Private), không commit hoặc sửa trực tiếp repository nghiên cứu Nông Lâm.
+- GitHub Issues chia theo **ba vai trò**: AI Data + golden model; CNN RTL core; VGA RTL + system integration/PPA. Chỉ giao người phụ trách sau khi nhóm cung cấp đúng GitHub usernames.
+- Trên `main`: mong muốn yêu cầu Pull Request, ít nhất **01 reviewer khác tác giả**, toàn bộ thread resolved, CI pass, không force-push/delete; quy tắc chỉ được coi là **enforced** khi xác nhận từ GitHub (phụ thuộc gói tài khoản và quyền admin).
+- Mỗi PR khai báo **mục tiêu, thay đổi, test đã chạy + log, rủi ro, AI sử dụng/AI sai ở đâu**. Không tự merge/bypass review. Người viết module không tự viết testbench nghiệm thu cho module đó.
+- CI giai đoạn khởi tạo chỉ kiểm cấu trúc/spec và quét đường dẫn bị cấm; **không được nhận là kiểm thử CNN hoặc VGA**. Khi có RTL, mở rộng CI chạy `make sim`, sau đó `make synth` và `make demo` đúng quy trình thầy yêu cầu.
+- Không commit raw images, model checkpoints/weights, bộ dữ liệu, ZIP nguồn, `.mem` sinh từ dữ liệu có bản quyền chưa xác minh. Tệp đã đủ điều kiện chia sẻ phải có nguồn/licensing rõ ràng.
+- Điều kiện để **freeze v1.0**: chọn loài cây/lớp, kiểm tra mapping và leakage, chạy pilot offline có log, chốt số học bit-exact, tài nguyên/tốc độ mô phỏng và interface giữa CNN-VGA; review chung và xác nhận với giảng viên khi phạm vi thay đổi đáng kể.
+
+## A. BẢN ĐẶC TẢ CÔ ĐỌNG — ĐỂ NHÓM VÀ THẦY THÔNG QUA
+
+| Mục | Quyết định sơ bộ |
+|---|---|
+| Bài toán | Phân loại ảnh lá cây theo tình trạng bệnh bằng **CNN suy luận thực sự trên RTL**, kết hợp VGA để hiện ảnh đầu vào, nhãn kết quả và trạng thái xử lý. |
+| Input | Ảnh RGB 32×32, 8 bit/kênh, nạp sẵn từ file `.mem` vào ROM/buffer mô phỏng; chọn ảnh bằng `sample_id`. |
+| Nhãn baseline | **2 lớp trên cùng loài cây**: `HEALTHY` và `DISEASED` (tên crop/bệnh cụ thể **chưa chốt**; cần duyệt mapping và đủ mẫu). 3–4 lớp là mở rộng. |
+| CNN dự kiến | Conv3×3 (4 filters) → ReLU → MaxPool2×2 → Conv3×3 (8 filters) → ReLU → Global Average Pool → FC(2) → Argmax. |
+| Kiểu số | Input `uint8` chuyển về signed INT8 qua phép trừ 128; trọng số INT8; MAC tích lũy INT32; quy tắc requantization/rounding/saturation phải khóa trước khi viết RTL. |
+| Cấu trúc tính toán | **Baseline 1 MAC tuần tự** dùng lại giữa các lớp; bản so sánh PPA: **4 MAC song song** (cùng mô hình/weights/input). |
+| VGA | 640×480, RGB444; timing 800×525 pixel clocks, `hsync`/`vsync` active-low; 25 MHz pixel enable từ clock 50 MHz. |
+| Giao tiếp nội bộ | CNN xuất `class_id`, `result_valid`, `busy`, `done` → thanh ghi kết quả → VGA pixel renderer; VGA không tự tính AI. |
+| Demo | Chọn ảnh → START → hiện `PROCESSING` → CNN tính → hiện `HEALTHY/DISEASED` cùng ảnh nguồn. C++ chỉ ghi/hiển thị khung hình PPM từ chân VGA. |
+| Kiểm chứng | Unit test + assertion + Python integer golden model khớp **từng lớp và từng bit**; check VGA timing, blanking, chuyển kết quả tại frame boundary. |
+| PPA | Yosys/SKY130: area, cell, FF, logic depth; VCD transitions/cycle; cycles/image, throughput so 1 MAC vs 4 MAC và giải thích đánh đổi. |
+| Dataset | Dùng nguồn PlantVillage color + Cropped-PlantDoc classification **chỉ đọc**; không thay đổi repo Nông Lâm hoặc raw dataset; PlantDoc test tuyệt đối không tham gia train/tuning. |
+| Điều kiện mở dự án | Giảng viên đã duyệt hướng đề tài; nhóm còn cần xác minh nhãn hợp lệ, chống leakage và khả thi của mô hình 32×32 trước khi cố định kiến trúc. |
+
+> **Định nghĩa hoàn thành bản V1.0:** `make sim`, `make synth`, `make demo` đều chạy sau giai đoạn RTL, synthesis và integration (chưa có tại v0.2); CNN RTL suy luận bằng toán số nguyên và khớp golden model; VGA dựng ảnh/nhãn dựa trên tín hiệu RTL; có bảng PPA hai phương án, log đo thật và báo cáo nguồn dữ liệu, độ chính xác thực nghiệm. Không khẳng định accuracy hoặc FPS khi chưa đo.
+
+---
+
+## B. MỤC TIÊU, PHẠM VI VÀ GIỚI HẠN
+
+### B1. Mục tiêu chức năng
+
+1. Nhận ảnh lá cây đã resize về RGB 32×32 và chọn mẫu từ kho ROM mô phỏng.
+2. Thực hiện **toàn bộ chuỗi suy luận CNN trong SystemVerilog**: convolution, ReLU, pooling, global-average-pooling, fully connected, argmax; không để Python/C++ tính thay kết quả.
+3. Xuất `class_id` và trạng thái `busy/done/result_valid` theo giao thức đã định.
+4. Bộ VGA độc lập tạo `hsync`, `vsync`, RGB để hiển thị ảnh gốc phóng to, nhãn và tình trạng suy luận.
+5. Phần mềm host chỉ điều khiển phím/chọn ảnh, cung cấp clock/reset, thu RGB/HSYNC/VSYNC thành ảnh PPM hoặc video.
+6. Có self-checking testbench, golden model và số liệu so sánh kiến trúc để làm báo cáo PPA.
+
+### B2. Ngoài phạm vi baseline
+
+- Không huấn luyện CNN trong RTL; training và xuất weights được thực hiện offline bằng Python.
+- Không YOLO detection, bounding box, xác định vị trí vết bệnh, segmentation, webcam thời gian thực hay FPGA vật lý.
+- Không phải thiết kế CPU; controller CNN dùng FSM riêng.
+- Không cam kết phân loại 38 lớp PlantVillage hoặc 28 lớp PlantDoc; không cam kết accuracy định lượng trước thí nghiệm.
+- Không sửa, làm sạch, re-split hoặc đổi nhãn dataset Nông Lâm trong dự án RTL này.
+
+## C. RÀNG BUỘC DỮ LIỆU VÀ KHOA HỌC
+
+**Nguồn kiểm tra:** repo private `Zazaa0606/nong-lam-plant-disease-research`, các file `README.md`, `DATA_SOURCES.md`, `AGENTS.md`, `CONTRIBUTING.md` trên main.
+
+1. PlantVillage sử dụng **color** làm dữ liệu gốc huấn luyện; bản **segmented không phải ảnh độc lập** khi tính số lượng mẫu. Giữ leaf-grouping và official split theo nguồn.
+2. Cropped-PlantDoc classification có `train/` và `test/`; **PlantDoc test bị đóng băng**, không dùng cho train, fine-tune, augmentation, calibration, chọn class hoặc hyperparameters. Có thể đánh giá cuối sau khi khóa mô hình, theo quy trình được nhóm nghiên cứu cho phép.
+3. Mapping dựa trên **loài cây + bệnh**, không dựa vào giống tên chuỗi. Trạng thái `REVIEW` phải tiếp tục REVIEW đến khi được duyệt; không tự cho rằng tập nhãn chung đã hoàn thành.
+4. Ảnh raw không được sửa; audit ảnh trùng exact và gần trùng trước khi chốt train/validation; bất kỳ mẫu trùng xuyên split nào cần xử lý theo quy trình review đã duyệt.
+5. Không đẩy raw image, bản ZIP, pretrained/model weights, secrets hoặc dữ liệu cá nhân lên repo Nông Lâm. Mọi artifact cho đồ án RTL đặt trong **workspace/repo riêng**, có license/provenance và chính sách phân phối rõ ràng.
+6. **Gate D0 — cần xác minh:** có ít nhất hai lớp tương ứng *trong cùng loài cây* với nguồn ảnh đủ chất lượng; viết `dataset_selection_v1.yaml` kèm crop, class mapping, nguồn, hash manifest, split, seed, lý do. Nếu chưa thỏa mãn, chưa được gọi các nhãn là “đã chốt”.
+7. Hệ thống phân loại là **demo nghiên cứu**, không phải công cụ chẩn đoán nông nghiệp đã được kiểm định.
+
+## D. KIẾN TRÚC LOGIC ĐỀ XUẤT
+
+```text
+                  [Sample Select / Start]
+                            |
+               [Image ROM 32x32x3 RGB]
+                   |                 |
+            pixel stream         VGA read
+                   v                 |
+           +----------------+        |
+           |  CNN CORE      |        |
+           | MAC + FSM      |        |
+           | Weight ROM     |        |
+           | Feature Buffer |        |
+           | Conv/ReLU/Pool  |        |
+           | GAP/FC/Argmax  |        |
+           +-------+--------+        |
+                   |                 |
+       class_id/result_valid/done    |
+                   v                 v
+             [Result Register]  [Image Buffer]
+                   \                /
+                    v              v
+                  [VGA Pixel Renderer]
+                           |
+              [VGA Timing 640x480]
+                           |
+             RGB444 / HSYNC / VSYNC
+                           |
+               Verilator C++ host
+                           |
+                   PPM / video
+```
+
+### D1. Mô hình CNN tham chiếu (cần xác nhận sau pilot)
+
+| Lớp | Input → Output | Phép tính |
+|---|---|---|
+| Input | 32×32×3 | RGB U8 chuyển S8 |
+| Conv1 valid 3×3, 4 output channels | 32×32×3 → 30×30×4 | 30×30×4×27 = **97.200 MAC** |
+| ReLU1 + MaxPool2×2, stride 2 | 30×30×4 → 15×15×4 | So sánh max |
+| Conv2 valid 3×3, 8 output channels | 15×15×4 → 13×13×8 | 13×13×8×36 = **48.672 MAC** |
+| ReLU2 + Global Average Pool | 13×13×8 → 8 | Tích lũy và chia 169 |
+| Fully Connected + Argmax | 8 → 2 → 1 nhãn | **16 MAC**, chọn điểm lớn nhất |
+
+Tổng phép nhân–cộng danh nghĩa (chưa tính điều khiển/memory/activation): **145.888 MAC mỗi ảnh**. Con số này là phép đếm kiến trúc, **không phải số chu kỳ đo được**.
+
+### D2. Quy tắc số học cần khóa ở bước pilot
+
+- Dữ liệu hình ảnh RGB `uint8[0..255]`; đưa vào toán CNN dưới dạng `int8 = uint8 - 128`.
+- Trọng số `int8`, tích `int16`, MAC/bias `int32`; không để overflow im lặng.
+- Requantization từng lớp sử dụng hệ số/shift **được cố định sau pilot**, làm tròn và saturation theo một quy tắc duy nhất trong Python golden và RTL.
+- ReLU clip đầu ra âm về 0; pooling xử lý giá trị có dấu nhất quán; GAP có quy tắc chia nguyên đã khai báo.
+- Mỗi output của từng layer được so bit-exact với Python, không dùng sai số float để che lỗi logic.
+- Vì ảnh bệnh lá có thông tin màu quan trọng, ưu tiên **RGB** thay vì grayscale; 32×32 chỉ là mục tiêu tài nguyên, phải đánh giá mức giảm độ chính xác trước khi chốt.
+
+### D3. Bộ nhớ
+
+- Image ROM/buffer: 32×32×3 = **3072 byte/ảnh** (không nén); số mẫu demo mặc định tối đa 16, có thể stream/tải theo mẫu khi khởi tạo.
+- Feature buffer và Weight ROM được tách độc lập; truy cập dữ liệu phải được định nghĩa chu kỳ có hiệu lực rõ ràng.
+- Với ảnh đang hiển thị, chọn **snapshot ổn định** cho VGA; không thay nội dung giữa một frame. Có thể dùng hai bản ROM hoặc đọc hai cổng; lựa chọn cuối phải phản ánh đúng trong báo cáo diện tích.
+- Khi tổng hợp ASIC bằng Yosys nếu ROM/RAM bị ánh xạ thành flip-flop/logic, phải báo cáo hạn chế này thay vì coi như SRAM macro thương mại.
+
+## E. GIAO TIẾP TOP-LEVEL VÀ GIAO THỨC
+
+### E1. Top-level `plantvision_top`
+
+| Tín hiệu | Hướng | Rộng | Ý nghĩa |
+|---|---|---:|---|
+| `clk_50` | Input | 1 | Clock mô phỏng hệ thống danh nghĩa 50 MHz |
+| `rst_n` | Input | 1 | Reset đồng bộ, tích cực mức thấp |
+| `sample_id` | Input | 4 | Chỉ số 0–15 chọn ảnh demo (nếu kho mẫu ít hơn, chỉ số ngoài phạm vi bị từ chối) |
+| `start` | Input | 1 | Xung 1 chu kỳ yêu cầu suy luận; chỉ được nhận khi `busy=0` |
+| `busy` | Output | 1 | CNN đang xử lý mẫu |
+| `done` | Output | 1 | Xung 1 chu kỳ ở lần hoàn tất |
+| `result_valid` | Output | 1 | Kết quả đã có; giữ đến khi chấp nhận START mới/reset |
+| `class_id` | Output | 1 | 0=`HEALTHY`, 1=`DISEASED`; chỉ có nghĩa khi `result_valid=1` |
+| `vga_r`,`vga_g`,`vga_b` | Output | 4 mỗi kênh | RGB444 |
+| `vga_hsync`,`vga_vsync` | Output | 1 mỗi tín hiệu | Đồng bộ VGA, tích cực mức thấp |
+
+**Ngữ nghĩa giao dịch:**
+
+1. Khi `rst_n=0` tại cạnh clock: xóa `busy/done/result_valid`, về trạng thái IDLE, ảnh/giao diện an toàn.
+2. Khi `start=1` và `busy=0`, chốt `sample_id`, đặt `busy=1`, xóa `result_valid`; `start` trong lúc `busy=1` bị bỏ qua (không queue).
+3. Khi xử lý xong: cập nhật `class_id`, `busy=0`, `done=1` trong **một** chu kỳ; `result_valid=1` giữ tới giao dịch mới.
+4. VGA dùng bản snapshot của ảnh đang xử lý và kết quả **chỉ chốt sang vùng hiển thị tại đầu frame**, tránh rách hình/tên bệnh giữa frame.
+5. Baseline dùng **một clock 50 MHz** và `pixel_ce` mỗi hai chu kỳ (`25 MHz` effective) để hạn chế CDC; CNN chạy theo `clk_50`.
+
+### E2. Timing VGA
+
+| Hạng mục | Ngang (pixel clocks) | Dọc (dòng) |
+|---|---:|---:|
+| Visible | 640 | 480 |
+| Front porch | 16 | 10 |
+| Sync pulse | 96 | 2 |
+| Back porch | 48 | 33 |
+| Tổng | **800** | **525** |
+
+- `hsync=0` khi `h_count` nằm trong `[656,751]`; `vsync=0` khi `v_count` nằm trong `[490,491]`.
+- Chỉ phát RGB khác 0 khi `h_count<640 && v_count<480`; mọi pixel ngoài vùng nhìn thấy có RGB = 0.
+- Với 25,000,000 pixel clocks/s, refresh là **25.000.000 / (800×525) ≈ 59,52 Hz**, gần 60 Hz; nếu giảng viên yêu cầu 60,000 Hz chính xác, phải xem xét pixel clock khác.
+- C++ chỉ đọc chân output mô phỏng để đóng khung PPM, không tự render nhãn bệnh bằng logic host.
+
+### E3. VGA UI baseline
+
+- Vùng trái: hiển thị ảnh RGB 32×32 phóng to (mỗi pixel thành khối vuông); có nhãn `INPUT`.
+- Vùng phải: hiển thị chữ `PROCESSING`, `HEALTHY` hoặc `DISEASED` bằng ROM font pixel, hiển thị lớp khi `result_valid`.
+- Vùng phụ: trạng thái `IDLE/BUSY/DONE`, mã ảnh; **không hiển thị “confidence %” khi chưa định nghĩa cách tính/hiệu chuẩn**.
+- Khi lựa chọn ảnh ngoài phạm vi: hiện trạng thái lỗi, không đọc vùng nhớ bất hợp lệ.
+
+## F. KIỂM CHỨNG VÀ TIÊU CHÍ NGHIỆM THU
+
+| ID | Nội dung kiểm tra | Phương pháp / Điều kiện PASS |
+|---|---|---|
+| T01 | Reset & handshake | `busy/done/result_valid` đúng sau reset; START chỉ nhận khi idle |
+| T02 | MAC số nguyên | Nhân dấu, cộng dồn, negative, zero, max/min, bias, saturation bit-exact |
+| T03 | Conv1/Conv2 | So toàn bộ feature map với golden model trên các tensor biết trước và dữ liệu ngẫu nhiên có seed |
+| T04 | ReLU/Pool/GAP/FC | So từng tensor; kiểm tra biên pooling, chia nguyên, argmax nếu hòa điểm |
+| T05 | End-to-end CNN | Với tập demo cố định được duyệt: `class_id`, `done` và intermediate activations khớp Python |
+| T06 | VGA timing | 800 pixel clocks/dòng, 525 dòng/frame, vị trí/độ rộng hsync/vsync, RGB=0 lúc blanking |
+| T07 | VGA rendering | Sample pixel ảnh và glyph đối chiếu với renderer Python, không sửa nhãn tại giữa frame |
+| T08 | Stress giao thức | Nhiều START khi busy, reset giữa suy luận, sample_id không hợp lệ, các ảnh liên tiếp |
+| T09 | So sánh 1/4 MAC | Hai phương án cho **cùng output bit-exact**, chỉ khác chi phí/latency |
+| T10 | Build sạch | `make sim`, `make synth`, `make demo` chạy trên môi trường Linux quy định |
+
+**Định lượng AI (phải ghi số thật):** số ảnh mỗi lớp, confusion matrix, accuracy, macro-F1 trên tập hợp lệ; nguồn test ngoại miền chỉ đo sau khi freeze. Không đặt số accuracy đã đạt khi chưa có huấn luyện và kết quả thực nghiệm.
+
+**Bằng chứng giao nộp:** log kiểm chứng, VCD/ảnh GTKWave chú thích, PNG/PPM từ VGA, script Python đối chiếu, mô hình CNN đã freeze và seed/provenance của bài thử, Yosys logs, bảng PPA và nhật ký lỗi.
+
+## G. THÍ NGHIỆM PPA BẮT BUỘC ĐỀ XUẤT
+
+**Hai biến thể kiến trúc cùng chức năng:**
+
+- **A / Serial-1:** một MAC được dùng lại, các lớp/điểm ảnh tính tuần tự, trọng số và feature buffers chung.
+- **B / Parallel-4:** bốn MAC chạy song song khi dataflow cho phép, cùng kiến trúc CNN, weights, ảnh và phép lượng tử hóa. Thực hiện lịch xử lý/băng thông dữ liệu đủ tương ứng; không mặc định nhanh hơn đúng 4×.
+
+**Kịch bản đo:** cùng bộ ảnh demo được freeze, cùng clock và seed. Ghi diện tích tương đương SKY130 (µm²), cell count, FF, logic depth, số chu kỳ/ảnh, MAC/cycle hữu dụng, bit toggles/cycle từ VCD; nếu có STA thì báo thêm Fmax với điều kiện phân tích rõ. So sánh riêng phần CNN và VGA nếu synth được theo module.
+
+**Giới hạn báo cáo:** Số bit đảo là proxy hoạt động chuyển mạch, **không phải công suất đo bằng W**. Cell-area từ Yosys+liberty không đồng nghĩa diện tích chip chế tạo hoặc năng lượng thật. Không so sánh hai kiến trúc nếu chức năng/weights/input chưa tương đương.
+
+## H. CẤU TRÚC REPO MỚI (KHÔNG SỬA REPO NÔNG LÂM)
+
+```text
+plantvision-rtl/
+├── spec/
+│   ├── PlantVision_RTL_SPEC_v0.2.md
+│   └── dataset_selection_v1.yaml       # chỉ tạo sau khi duyệt dữ liệu
+├── rtl/
+│   ├── plantvision_top.sv
+│   ├── cnn/   (mac, conv, activation, pool, fc, controller)
+│   └── vga/   (timing, renderer, font_rom)
+├── tb/        (unit tests, system tests, assertions)
+├── sw/        (quantization, golden model, Verilator C++ harness)
+├── sim/       (tệp .mem demo tạo hợp lệ / kết quả PPM / VCD)
+├── doc/       (block diagram, timing, PPA, reports)
+└── Makefile   (sim, synth, demo)
+```
+
+Tệp ảnh raw, archive và weights được lấy/được tạo trong vùng làm việc không commit; chỉ phân phối những dữ liệu được phép và có nguồn gốc rõ. Các lệnh build không được phụ thuộc đường dẫn tuyệt đối trên máy cá nhân.
+
+## I. LỘ TRÌNH, PHÂN VAI, GATE
+
+| Gate | Phải có trước khi qua gate | Phụ trách chính |
+|---|---|---|
+| D0 — Feasibility | Thầy đã duyệt hướng đề; nhóm chốt 2 nhãn hợp lệ cùng crop, split/duplicate audit; pilot 32×32 chứng minh có tín hiệu học được | Nhóm + Data/AI |
+| D1 — Spec freeze | I/O, rounding/saturation, timing, module ownership, kế hoạch TB | Cả nhóm |
+| D2 — CNN RTL | MAC + conv + pool + FC tự kiểm, Python golden model bit-exact | RTL + Verification chéo |
+| D3 — VGA RTL | 640×480 timing và renderer tạo frame PPM đúng, độc lập với CNN | VGA + Verification chéo |
+| D4 — Integration | `start→busy→done`, snapshot, xem ảnh và nhãn trên VGA, nhiều ảnh liên tiếp | Integration |
+| D5 — PPA/report | 1 MAC vs 4 MAC, Yosys/SKY130, VCD, kết quả AI freeze và báo cáo | Cả nhóm |
+
+**Quy tắc phân vai:** Người viết một module không tự viết testbench cho chính module đó. Mọi thành viên phải giải thích được toàn bộ thiết kế khi vấn đáp. Ghi rõ AI hỗ trợ phần nào, sai ở đâu và nhóm phát hiện bằng test nào.
+
+**Kế hoạch dự phòng:** Nếu sau review kiến trúc giảng viên yêu cầu điều chỉnh phạm vi, nhóm cập nhật spec có lịch sử thay đổi và phê duyệt trước khi sửa RTL; không tự coi CNN là thay thế hợp lệ. Nếu CNN pilot không đạt độ phân biệt cơ bản ở độ phân giải/tài nguyên được phép, điều chỉnh class/ảnh/kiến trúc rồi xin thống nhất lại phạm vi **trước** khi RTL hóa.
+
+## J. VẤN ĐỀ CHƯA KHÓA / QUYẾT ĐỊNH CẦN DUYỆT
+
+| Mã | Vấn đề | Trạng thái |
+|---|---|---|
+| O01 | Thầy có duyệt đề CNN+VGA ngoài danh sách? Tiêu chí PPA/thí nghiệm có cần điều chỉnh? | **ĐÃ DUYỆT HƯỚNG ĐỀ TÀI**; điều chỉnh tiêu chí kỹ thuật (nếu có) phải xác nhận trong spec freeze |
+| O02 | Chọn loài cây và cặp nhãn `HEALTHY/DISEASED` nào có mapping đúng giữa hai nguồn? | **MỞ — dataset review** |
+| O03 | Có đủ ảnh hợp lệ và tránh trùng xuyên split không? | **MỞ — audit** |
+| O04 | RGB 32×32, hai lớp và kiến trúc Conv4/Conv8 có đủ chính xác không? | **MỞ — cần train/evaluate** |
+| O05 | Hệ số scale, shift, saturation, bias/rounding cụ thể cho INT8? | **MỞ — sau QAT/pilot** |
+| O06 | Số mẫu demo, bố trí font VGA, tùy chọn image memory 2-port hay snapshot? | **MỞ — quyết định implementation** |
+| O07 | Chi tiết mapping bộ nhớ và cách synth ROM/RAM khi dùng Yosys/SKY130? | **MỞ — thử synthesis** |
+
+---
+
+**Quy tắc phiên bản:** v0.2 dùng để review nhóm/giảng viên; chưa cho phép nhận mọi thông số là final. Chỉ phát hành v1.0 sau khi giải quyết các quyết định **O02–O07** còn mở và có bản đặc tả timing số học, I/O nhất quán; chủ đề O01 đã được giảng viên duyệt.
