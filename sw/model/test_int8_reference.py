@@ -74,6 +74,43 @@ class IntegerReferenceTests(unittest.TestCase):
         result = integer_conv_relu(inputs, layer)
         self.assertEqual(result.flatten().tolist(), [0, 40, 10, 127])
 
+    def test_general_3x3_integer_conv_matches_scalar_reference(self) -> None:
+        """Cross-check full kernel indexing against independent Python scalar loops."""
+        weights = torch.tensor(
+            [
+                [
+                    [[1, -2, 3], [0, 4, -1], [2, 0, -3]],
+                    [[-1, 0, 1], [2, -2, 3], [0, 1, -1]],
+                ],
+                [
+                    [[-2, 1, 0], [3, -1, 2], [0, 1, 1]],
+                    [[0, -1, 3], [1, -3, 2], [-2, 1, 0]],
+                ],
+            ], dtype=torch.int64
+        )
+        image = torch.tensor(
+            [[[[2, -1, 3], [5, 0, -2], [1, 4, -3]],
+              [[-3, 1, 2], [0, 4, 5], [-2, 1, -1]]]], dtype=torch.int64
+        )
+        biases = [3, -4]
+        layer = QuantizedConv(
+            weights, torch.tensor(biases), 1 << (SHIFT - 1), 1.0
+        )
+        got = integer_conv_relu(image, layer)
+        expected = torch.zeros((1, 2, 3, 3), dtype=torch.int64)
+        for out_channel in range(2):
+            for y in range(3):
+                for x in range(3):
+                    total = biases[out_channel]
+                    for channel in range(2):
+                        for dy in range(3):
+                            for dx in range(3):
+                                yy, xx = y + dy - 1, x + dx - 1
+                                pixel = int(image[0, channel, yy, xx]) if 0 <= yy < 3 and 0 <= xx < 3 else 0
+                                total += int(weights[out_channel, channel, dy, dx]) * pixel
+                    expected[0, out_channel, y, x] = min(127, max(0, (max(0, total) + 1) // 2))
+        torch.testing.assert_close(got, expected, rtol=0, atol=0)
+
     def test_requant_multiplier_is_explicit(self) -> None:
         """Confirm fixed Q24 scaling, not a hidden float operation at runtime."""
         module = nn.Conv2d(1, 1, 3, padding=1, bias=True)
