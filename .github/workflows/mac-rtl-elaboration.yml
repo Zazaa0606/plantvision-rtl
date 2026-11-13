@@ -1,0 +1,21 @@
+name: mac-rtl-elaboration
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+permissions:
+  contents: read
+jobs:
+  mac-rtl-lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Icarus Verilog
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog
+      - name: Elaborate signed INT8 MAC
+        run: iverilog -g2012 -Wall -tnull -s plantvision_mac_s8 rtl/common/plantvision_mac_s8.sv
+      - name: Clarify verification scope
+        run: echo "Elaboration only; independent acceptance TB and RTL end-to-end simulation are NOT RUN."
