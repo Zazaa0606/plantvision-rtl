@@ -1,0 +1,30 @@
+name: pa1-conv-developer-smoke
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  pa1-conv-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install open-source SystemVerilog simulator
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog
+      - name: Compare integer convolution RTL with scalar Python
+        run: python sw/scripts/pa1_conv_smoke.py --full
+      - name: Scope of verification
+        run: |
+          echo "Only implementer-authored smoke tests: no independent acceptance,"
+          echo "no complete CNN, INT8 Q24 postprocessing, Yosys or SKY130 PPA."

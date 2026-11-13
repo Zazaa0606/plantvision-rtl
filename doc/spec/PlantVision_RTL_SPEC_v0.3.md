@@ -383,3 +383,52 @@ The proposed RTL primitive `rtl/common/plantvision_mac_s8.sv` has ports `clk_50`
 - **NOT RUN / PENDING:** independently authored acceptance testbench, full convolution, cross-check vs all 311 INT8 validation predictions, Verilator flow, Yosys/SKY130 synthesis and PPA.
 - Both PR #6 data gate and PR #8 numeric reference are **draft/unmerged**. This implementation PR is stacked on #8 and must not be merged independently.
 
+---
+
+## D2 PA1 convolution scheduler prototype — candidate, not frozen (2026-11-13)
+
+Source files: `rtl/pa1/plantvision_conv_pa1.sv` (SystemVerilog),
+`sw/scripts/pa1_conv_smoke.py` (implementer-authored synthetic smoke).
+The existing `rtl/common/plantvision_mac_s8.sv` is reused unchanged.
+
+- **Scope:** Conv3×3, stride 1, SAME zero-padding for any legal `IN_W`,
+  `IN_H`, `IN_C`, `OUT_C`; one signed INT8×INT8 MAC operation per accepted
+  tap, signed INT32 pre-ReLU accumulator. **This is a raw conv scheduler only**:
+  no Q24 requantization, ReLU, MaxPool, GAP, FC, ROM content, end-to-end CNN
+  top or VGA integration yet.
+- **Memory:** three independent registered one-cycle read ports
+  (`act_req_o/act_addr_o/act_data_i`,
+  `weight_req_o/weight_addr_o/weight_data_i`,
+  `bias_req_o/bias_addr_o/bias_data_i`). Address is sampled on rising edge N;
+  returned data is valid after edge N, and used by MAC on edge N+1. Idle gaps
+  and pad taps are explicitly issued, so no out-of-bounds activation request.
+- **Tensor layout:** activation `(ic*IN_H+y)*IN_W+x`; convolution weight
+  `((oc*IN_C+ic)*3+ky)*3+kx`, bias `oc`; output accumulator address
+  `(oc*IN_H+y)*IN_W+x` (all row-major per channel).
+- **Command:** one-cycle `start_i` only accepted while idle, `busy_o` high
+  while calculating, `done_o` a single-cycle pulse at final output
+  acceptance or an overflow abort, and `error_o` sticky on overflow until
+  next start/reset. `out_valid_o`, `out_addr_o`, `out_acc_o` stay stable
+  until `out_ready_i` acknowledges the word. `start_i` while busy is ignored.
+  Reset is synchronous active-low; a reset mid-transaction discards progress.
+- **Control:** bias load before each output dot product; 27 taps/output
+  for Conv1 or 36 taps/output for Conv2, including padded zeros. This initial
+  controller is intentionally serialized and does **not** claim optimal
+  throughput. Address requests may not be treated as asynchronous ROM reads.
+- **Actual developer-run Icarus smoke (synthetic seed data only):** 7/7 cases
+  PASS: 4×3×2→2; 1×1×1→1; 4×4×1→2; explicit INT32 overflow abort;
+  reset mid-inference/restart; Conv1 32×32×3→4 with 4096 accumulators;
+  Conv2 16×16×4→8 with 2048 accumulators. Every output was compared to a
+  separately calculated signed-integer Python convolution. Includes known
+  padding, output backpressure stability and start-while-busy pulses.
+- **Cycle observations under this smoke harness' deterministic stalls:** Conv1
+  346,117 50-MHz clock ticks; Conv2 228,968 ticks. These are **simulated
+  controller cycles under artificial backpressure**, not synthesizer timing,
+  actual FPGA speed, power, physical ASIC PPA, or a whole-CNN latency claim.
+- **Verification limits:** The generated SV bench is written by the same
+  implementer and therefore **does not satisfy independently authored RTL
+  acceptance requirements**. Full CNN Python INT8-vs-RTL bit-exact comparison,
+  synthesis/area/logic depth, actual SRAM mapping, PA2 and VGA: **NOT RUN**.
+
+Do not freeze D1/D2 until group technical review settles memory latency,
+interfaces, overflow handling and the downstream fixed-point requantization.
