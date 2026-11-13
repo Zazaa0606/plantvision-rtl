@@ -302,3 +302,38 @@ Tệp ảnh raw, archive và weights được lấy/được tạo trong vùng l
 ---
 
 **Quy tắc phiên bản:** v0.2 dùng để review nhóm/giảng viên; chưa cho phép nhận mọi thông số là final. Chỉ phát hành v1.0 sau khi giải quyết các quyết định **O02–O07** còn mở và có bản đặc tả timing số học, I/O nhất quán; chủ đề O01 đã được giảng viên duyệt.
+
+---
+
+## D1 addendum — INT8 numerical-contract candidate (2026-11-13; NOT FROZEN)
+
+**Status:** Prototype verified in Python integer reference only; independent technical and human reviews pending. This section records measured evidence and does not supersede the v0.3 general requirements until D0/D1 are signed off.
+
+### Input and fixed-point semantics
+- Input: RGB uint8, 32×32×3, RGB channel order. Exact signed centered integer `q_input = pixel - 128` (range −128…127); real scale `s_input = 1/128`, zero-point **0**.
+- Conv1: kernel 3×3, stride 1, zero padding 1, weights [4,3,3,3]. Conv2: kernel 3×3, stride 1, zero padding 1, weights [8,4,3,3]. Shared signed INT8 symmetric weights `[-127,127]`, **per-layer** maximum-absolute calibration, zero-point 0.
+- Bias: signed INT32, `q_bias = round_half_away(bias_fp32/(s_input_layer*s_weight_layer))`. MAC output: signed INT32, overflow must be checked and never silently wrapped. Reference implementation uses INT64 only to detect overflow.
+- Post-conv: **ReLU before requantization**, scale of each post-ReLU activation calibrated using **PlantVillage TRAIN only**, `s_output = max(max_relu_train/127, 1e-12)`. Requantize to [0,127] with `M = round_half_away((s_input*s_weight/s_output)*2^24)`, `q_out = saturate_0_127(round_half_away(max(acc,0)*M/2^24))`. For hardware, multiplication width, overflow and rounding must be validated on representative edge cases.
+- MaxPool: 2×2, stride 2, max over integer activations after Conv1. Conv2 output is 16×16; Global Average Pool: integer sum over 256 samples, divide with **round-half-away-from-zero** then saturate [0,127].
+- FC: common symmetric INT8 weight scale across all output classes; INT32 bias and accumulator. Class ID is argmax of integer logits, ties choose the first class index.
+- No calibration or hyperparameter selection is allowed on PlantDoc TEST or official PlantVillage TEST. Model training uses only group-isolated PV COLOR TRAIN, evaluation uses an internal PV TRAIN-derived validation split.
+
+### Reproducible pilot measurement (single seed, not generalization evidence)
+Command: `python sw/model/int8_pilot.py --research-root <local-read-only-NongLam> --seed 2026 --epochs 5 --batch-size 64 --learning-rate 0.003`.
+
+- 2 classes: `tomato__healthy`, `tomato__early_blight`; 1,248 PV-train images and 311 leaf-group-disjoint internal PV validation images.
+- Model: 426 trainable FLOAT32 parameters before offline quantization; 2× Conv3×3 (4/8 channels), ReLU, Pool, GAP, FC.
+- FLOAT32 validation: accuracy **0.8360128617**, macro-F1 **0.8351881293**, confusion matrix `[[141,14],[37,119]]`.
+- INT8 reference validation: accuracy **0.8520900322**, macro-F1 **0.8511280386**, confusion matrix `[[145,10],[36,120]]`; **7/311** predicted class IDs differ; agreement **97.7492%**. A single sample can flip while aggregate accuracy improves; do not infer systematic INT8 superiority.
+- Train-only measured activation scales: Conv1 **0.0511776894096**, Conv2 **0.1709384017103**. Q24 multipliers: Conv1 **9206**, Conv2 **14487**. FC logit scale **0.00078186661594**.
+- Measured using local Python 3.13.7, CPU, seed 2026, epochs 5. The pilot trains weights anew and does **not** store them or commit checkpoints.
+- Candidate integer reference and 9 arithmetic unit tests are in `sw/model/int8_reference.py`, `sw/model/int8_pilot.py`, `sw/model/test_int8_reference.py`. **9/9 tests PASS locally.**
+
+### D1 still-open gates
+1. Guardian and independent human review of input centering, sign extension, zero-padding, bias, Q24 rounding and tie-breaking (including exact integer MAC expected output).
+2. RTL testbench comparisons against integer reference over layer-level boundary/overflow cases; no RTL exists yet in this PR.
+3. Freeze weight export format, memory order/latency and start/busy/done protocol for PA1 and PA2 before implementing datapath.
+4. Re-check calibration robustness on independent train-only seeds and inspect missing leaf-group mapping/label QA. PlantDoc TEST remains sealed until the full protocol is frozen.
+5. Actual Verilator/SystemVerilog simulation and SKY130 synthesis/PPA: **NOT RUN**.
+
+**No data, raw imagery, model checkpoints or weights are committed to the GitHub repository.**
