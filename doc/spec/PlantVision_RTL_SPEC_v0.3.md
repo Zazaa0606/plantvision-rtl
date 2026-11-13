@@ -337,3 +337,49 @@ Command: `python sw/model/int8_pilot.py --research-root <local-read-only-NongLam
 5. Actual Verilator/SystemVerilog simulation and SKY130 synthesis/PPA: **NOT RUN**.
 
 **No data, raw imagery, model checkpoints or weights are committed to the GitHub repository.**
+
+---
+
+## D1/D2 implementation interface proposal — PA1 MAC and memory layout (2026-11-13; REVIEW REQUIRED)
+
+This is an **implementation candidate**, NOT a final D1 freeze, teacher sign-off or acceptance test. It uses the TensorFlow/PyTorch-style convolution actually trained in `sw/model/tiny_cnn_pilot.py`; the earlier valid-convolution table in section 5 is **historical and incompatible** with this trained model. Do not implement against the earlier valid 30→13 feature-map shapes without retraining and fresh numeric reference.
+
+### Architecture alignment and nominal MAC count
+
+| Layer | Input → output | Multiplications + accumulations per image, including padded-zero taps |
+|---|---|---:|
+| Conv1 **SAME**, kernel 3×3/pad 1, 4 filters | 32×32×3 → 32×32×4 | 32×32×4×27 = **110,592** |
+| ReLU + MaxPool2×2 | 32×32×4 → 16×16×4 | no MAC |
+| Conv2 **SAME**, kernel 3×3/pad 1, 8 filters | 16×16×4 → 16×16×8 | 16×16×8×36 = **73,728** |
+| ReLU + GAP | 16×16×8 → 8 | 256-element integer reductions per channel, distinct from MACs |
+| FC, 2 classes | 8 → 2 | **16** |
+
+Total **184,336 nominal MACs per image**, if each padded tap is explicitly issued as a MAC with activation zero. If scheduling skips padded taps, count executed products and cycles separately and apply the same policy to PA1 and PA2. This is a **math estimate, not measured cycles/PPA**. The trained model is 426 float parameters before quantization: Conv1 108+4; Conv2 288+8; FC 16+2.
+
+### Exact candidate ROM contents and addresses
+
+- Input image: RGB U8 32×32×3, offline conversion to centered signed INT8 `value = RGB - 128`. Channel-major CHW layout: `A(c,y,x) = (c * H + y) * W + x`. Thus 3072 bytes for an image, first all R, then G, then B.
+- Conv weight layout: `W(oc,ic,ky,kx) = ((oc*IN_C + ic)*3 + ky)*3 + kx`. Conv1 weights 108 signed 8-bit words, Conv2 weights 288 signed 8-bit words. For zero-padded coordinates the controller supplies an activation of zero; it does **not** access outside image RAM.
+- FC weights: `FC(class,feature)=class*8 + feature`, 16 signed 8-bit words. Bias words: signed INT32 (4 + 8 + 2), one per output channel/neuron.
+- Offline generated ROM files (not committed): `conv1_w8.mem`, `conv1_b32.mem`, `conv2_w8.mem`, `conv2_b32.mem`, `fc_w8.mem`, `fc_b32.mem`, `conv_q24_m32.mem`. Each line is one **lowercase, fixed-width, two's-complement hexadecimal** word, no `0x` prefix: 2 hex digits for INT8, 8 for INT32/Q24. For example, INT8 −1 → `ff`, −128 → `80`, INT32 −1 → `ffffffff`. Q24 file contains Conv1 multiplier then Conv2 multiplier.
+- Export implementation: `sw/model/weight_rom_layout.py` with deterministic address/word format tests in `sw/model/test_weight_rom_layout.py`. The exporter will **reject output locations inside Git checkout**. Source image/weight artifacts, generated `.mem` files and any model checkpoints remain local and are excluded from Git.
+- This is a **candidate one-word-per-address ROM**, not a claim that real SKY130 SRAM has been instantiated. Before PA1/PA2 PPA, decide the shared physical memories, ROM implementation and mux/address overhead, with both variants using identical assumptions.
+
+### MAC operand and synchronous-memory handshake
+
+The proposed RTL primitive `rtl/common/plantvision_mac_s8.sv` has ports `clk_50`, synchronous active-low `rst_n`, `clear_i`, signed `bias_i[31:0]`, `mac_valid_i`, signed `activation_i[7:0]`, signed `weight_i[7:0]`, signed `acc_o[31:0]`, `mac_valid_o`, `overflow_o`.
+
+1. On rising edge with `rst_n=0`: reset accumulator, output valid and overflow. On `clear_i=1`: synchronously load `bias_i`, clear error and output valid; **clear takes priority** over `mac_valid_i`.
+2. Each rising edge with `mac_valid_i=1` accepts one aligned activation/weight pair, forms signed INT16 product and accumulates in signed INT32. Updated accumulator and `mac_valid_o=1` are visible just after that edge. When valid is low, accumulator holds and output valid deasserts.
+3. The unit flags signed overflow using an extra summation bit, saturates to signed INT32 min/max and holds sticky `overflow_o=1` until reset/clear. Inference controller must **abort/discard** an overflowed output; no silent wraparound.
+4. Weight and activation **registered synchronous ROM/RAM with one-cycle read latency are proposed**. The address generator presents addresses before rising edge N, operands become valid after edge N, and the controller sends the aligned pair to the MAC for sampling at edge N+1. The controller must handle bubbles and count only accepted `mac_valid_i` pulses; the MAC itself is not the address controller.
+5. Bias preload occupies an edge before the first MAC for each output neuron. Convolution controller issues 27 taps (Conv1) or 36 taps (Conv2) per output, including padding zeros; PA2 uses four identical primitives with carefully aligned operands and same numerical order.
+6. Per-layer requantization after the full accumulator follows the D1 Q24 policy above. ReLU, rounded division, maxpool, GAP, FC and argmax **are not implemented by this MAC primitive**.
+
+### Verification status
+
+- **PASS** (implementer smoke, Icarus Verilog 12 available at `C:\iverilog\bin` on Zazaa): module syntax/elaboration and 13 directed checks for reset, clear precedence, signed products, idle hold, positive/negative overflow and recovery.
+- **PASS** (Python 3.13): 6/6 unit tests of signed ROM words, CHW/OIHW addresses, synthetic RGB conversion and guarded output paths.
+- **NOT RUN / PENDING:** independently authored acceptance testbench, full convolution, cross-check vs all 311 INT8 validation predictions, Verilator flow, Yosys/SKY130 synthesis and PPA.
+- Both PR #6 data gate and PR #8 numeric reference are **draft/unmerged**. This implementation PR is stacked on #8 and must not be merged independently.
+
