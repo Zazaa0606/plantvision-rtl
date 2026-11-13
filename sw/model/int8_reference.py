@@ -133,8 +133,8 @@ def quantize_conv(
         round_half_away(torch.tensor(input_scale * scale / output_scale * (1 << SHIFT),
                                      dtype=torch.float64)).item()
     )
-    if multiplier <= 0:
-        raise ValueError("Invalid Q24 multiplier")
+    if not 0 < multiplier <= INT32_MAX:
+        raise ValueError("Q24 multiplier must fit positive signed INT32")
     return QuantizedConv(qw, bias, multiplier, output_scale)
 
 
@@ -178,20 +178,31 @@ def calibrate_train_only(
 def integer_conv_relu(inputs: torch.Tensor, layer: QuantizedConv) -> torch.Tensor:
     """Compute signed integer 3x3 conv + bias + ReLU + Q24 requantization.
 
-    Integer MAC is performed in int64 solely to detect 32-bit overflow. The
-    im2col float32 conversion is exact for individual INT8 values and does no
-    inference arithmetic; each pixel is exactly representable as float32.
+    Integer MAC is performed in int64 solely to detect 32-bit overflow.
+    Reject activations outside signed INT8 so F.unfold's float32-only indexing
+    is exact for every activation. Q24 multiplier is restricted to positive
+    signed INT32, which makes INT32 accumulator times multiplier fit INT64.
     """
     if inputs.dtype not in (torch.int8, torch.int16, torch.int32, torch.int64):
         raise TypeError("Expected signed integer activation tensor")
     if inputs.ndim != 4 or inputs.shape[1] != layer.weights.shape[1]:
         raise ValueError("Input channels do not match weights")
+    if not 0 < layer.multiplier <= INT32_MAX:
+        raise ValueError("Q24 multiplier must fit positive signed INT32")
+    if inputs.numel() and (int(inputs.min()) < -128 or int(inputs.max()) > 127):
+        raise ValueError("Activation value must fit signed INT8 for exact unfold")
+    if layer.weights.numel() and (
+        int(layer.weights.min()) < -127 or int(layer.weights.max()) > 127
+    ):
+        raise ValueError("Weight value must fit symmetric signed INT8")
+    checked_int32(layer.bias)
     n, _, height, width = inputs.shape
     patches = F.unfold(inputs.to(torch.float32), kernel_size=3, padding=1).to(torch.int64)
     weights = layer.weights.reshape(layer.weights.shape[0], -1)
     acc = torch.matmul(weights.unsqueeze(0), patches)
     acc = checked_int32(acc + layer.bias.reshape(1, -1, 1))
     positive = torch.clamp(acc, min=0)
+    # With both terms bounded by INT32_MAX, their product fits signed INT64.
     requant = rounded_divide(positive * layer.multiplier, 1 << SHIFT)
     return requant.clamp(0, 127).reshape(n, weights.shape[0], height, width).to(torch.int64)
 
