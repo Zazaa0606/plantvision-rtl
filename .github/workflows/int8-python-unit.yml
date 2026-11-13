@@ -26,5 +26,7 @@ jobs:
         run: python -m unittest discover -s sw/model -p 'test_int8_reference.py' -v
       - name: Run Tiny CNN pilot logic unit tests
         run: python -m unittest discover -s sw/model -p 'test_tiny_cnn_pilot.py' -v
+      - name: Run synthetic ROM address and signed word tests
+        run: python -m unittest discover -s sw/model -p 'test_weight_rom_layout.py' -v
       - name: Verification limitation
         run: echo "These are synthetic Python tests, not RTL or private dataset evaluation."
