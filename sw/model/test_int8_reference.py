@@ -124,6 +124,46 @@ class IntegerReferenceTests(unittest.TestCase):
         self.assertEqual(integer_conv_relu(image, layer).flatten().tolist(),
                          [1, 2, 3, 4])
 
+    def test_q24_multiplier_is_rejected_before_int64_overflow(self) -> None:
+        """Protect integer requantization from an overflowing INT64 product."""
+        weight = torch.zeros((1, 1, 3, 3), dtype=torch.int64)
+        input_data = torch.zeros((1, 1, 2, 2), dtype=torch.int64)
+        bias = torch.tensor([INT32_MAX], dtype=torch.int64)
+        huge = QuantizedConv(weight, bias, 1 << 34, 1.0)
+        with self.assertRaisesRegex(ValueError, "Q24 multiplier"):
+            integer_conv_relu(input_data, huge)
+        largest_legal = QuantizedConv(weight, bias, INT32_MAX, 1.0)
+        result = integer_conv_relu(input_data, largest_legal)
+        self.assertEqual(result.flatten().tolist(), [127] * 4)
+
+    def test_exact_unfold_rejects_non_int8_activation(self) -> None:
+        """Refuse lossy float32 unfolding of 16,777,217 or out-of-domain values."""
+        weight = torch.zeros((1, 1, 3, 3), dtype=torch.int64)
+        weight[0, 0, 1, 1] = 1
+        layer = QuantizedConv(
+            weight, torch.tensor([-16777216], dtype=torch.int64),
+            1 << SHIFT, 1.0,
+        )
+        for value in (128, -129, 16777217):
+            with self.subTest(value=value):
+                image = torch.full((1, 1, 2, 2), value, dtype=torch.int64)
+                with self.assertRaisesRegex(ValueError, "signed INT8"):
+                    integer_conv_relu(image, layer)
+        valid = torch.tensor([[[[-128, 127], [0, 1]]]], dtype=torch.int64)
+        got = integer_conv_relu(valid, QuantizedConv(
+            weight, torch.tensor([0]), 1 << SHIFT, 1.0,
+        ))
+        self.assertEqual(got.flatten().tolist(), [0, 127, 0, 1])
+
+    def test_quantization_rejects_q24_multiplier_exceeding_signed_int32(self) -> None:
+        """Ensure exported Q24 scaling is compatible with the RTL word contract."""
+        module = nn.Conv2d(1, 1, 3, padding=1)
+        with torch.no_grad():
+            module.weight.fill_(1.0)
+            module.bias.zero_()
+        with self.assertRaisesRegex(ValueError, "Q24 multiplier"):
+            quantize_conv(module, input_scale=1.0, output_scale=1e-5)
+
     def test_complete_integer_forward_and_pixel_centering(self) -> None:
         """Apply input centering, integer maxpool/GAP and signed-class scores."""
         w1 = torch.zeros((1, 3, 3, 3), dtype=torch.int64)
