@@ -1,0 +1,21 @@
+name: data-gate-unit
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+permissions:
+  contents: read
+
+jobs:
+  metadata-unit-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Run synthetic metadata safety regressions
+        run: python -m unittest discover -s sw/model -p 'test_plantvision_data_gate.py' -v
+      - name: Scope warning
+        run: echo "Tests synthetic metadata only. Real dataset leakage/label QA and INT8 RTL verification remain open."
