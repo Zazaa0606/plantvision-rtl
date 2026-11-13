@@ -122,6 +122,34 @@ class DataGateTests(unittest.TestCase):
         select_safe_samples(self.root)
         self.assertEqual(before, hashlib.sha256(path.read_bytes()).hexdigest())
 
+    def test_manifest_fingerprints_are_reproducible(self) -> None:
+        """Record exact metadata and leaf-group identities without copying raw images."""
+        _, _, report = select_safe_samples(self.root)
+        _, _, repeated = select_safe_samples(self.root)
+        self.assertEqual(report["metadata_sha256"], repeated["metadata_sha256"])
+        self.assertEqual(report["train_leaf_groups_sha256"], repeated["train_leaf_groups_sha256"])
+        self.assertEqual(report["validation_leaf_groups_sha256"], repeated["validation_leaf_groups_sha256"])
+        for key, filename in (
+            ("dataset_manifest", self.metadata / "dataset_manifest.csv"),
+            ("shared_classes", self.metadata / "shared_classes.csv"),
+            ("exclusion_candidates", self.metadata / "train_side_exclusion_review_manifest.csv"),
+            ("leaf_group_map", self.pvroot / "leaf_grouping" / "leaf-map.json"),
+        ):
+            self.assertEqual(report["metadata_sha256"][key], hashlib.sha256(filename.read_bytes()).hexdigest())
+
+    def test_label_folder_mismatch_is_excluded(self) -> None:
+        """Do not treat a healthy metadata row pointing into diseased folder as valid."""
+        path = self.metadata / "dataset_manifest.csv"
+        rows = self.manifest.copy()
+        for row in rows:
+            if row["raw_label"] == "Tomato___healthy" and row["split"] == "train":
+                row["relative_path"] = "color/Tomato___Early_blight/incorrect.JPG"
+                break
+        write_csv(path, list(rows[0].keys()), rows)
+        train, val, report = select_safe_samples(self.root)
+        self.assertEqual(report["by_class"]["tomato__healthy"]["label_directory_mismatch"], 1)
+        self.assertNotIn("color/Tomato___Early_blight/incorrect.JPG", {r.relative_path for r in train + val})
+
     def test_review_mapping_is_rejected(self) -> None:
         """Never silently promote REVIEW to a training-class approval."""
         path = self.metadata / "shared_classes.csv"
