@@ -142,6 +142,20 @@ class DataGateTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     safe_relative_path(path)
 
+    def test_noncanonical_paths_are_rejected(self) -> None:
+        """Reject empty segments, dot components and trailing separators."""
+        invalid = (
+            "color/Tomato___healthy//leaf.JPG",
+            "color/./Tomato___healthy/leaf.JPG",
+            "color/Tomato___healthy/./leaf.JPG",
+            "color/Tomato___healthy/",
+            "color/Tomato___healthy/../leaf.JPG",
+        )
+        for path in invalid:
+            with self.subTest(path=path):
+                with self.assertRaises(ValueError):
+                    safe_relative_path(path)
+
     def test_unmapped_and_ambiguous_groups_are_not_assumed(self) -> None:
         """Conservatively reject absent or multiply-assigned group identifiers."""
         self.assertIsNone(leaf_group("Tomato___healthy", "abc___unknown.JPG", self.leaf_map))
