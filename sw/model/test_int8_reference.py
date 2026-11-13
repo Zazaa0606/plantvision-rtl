@@ -81,8 +81,8 @@ class IntegerReferenceTests(unittest.TestCase):
             module.weight.zero_()
             module.weight[0, 0, 1, 1] = 127.0
             module.bias.zero_()
-        layer = quantize_conv(module, input_scale=1.0, output_scale=1.0)
-        self.assertEqual(layer.multiplier, 1 << SHIFT)
+        layer = quantize_conv(module, input_scale=1.0, output_scale=127.0)
+        self.assertEqual(layer.multiplier, round((1 << SHIFT) / 127))
         image = torch.tensor([[[[1, 2], [3, 4]]]], dtype=torch.int64)
         self.assertEqual(integer_conv_relu(image, layer).flatten().tolist(),
                          [1, 2, 3, 4])
