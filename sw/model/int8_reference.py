@@ -220,7 +220,10 @@ def integer_predict(
         raise ValueError("Centered RGB input outside INT8 range")
     qinput = centered.to(torch.int64)
     a1 = integer_conv_relu(qinput, network.conv1)
-    pooled = F.max_pool2d(a1, kernel_size=2, stride=2)
+    n, c, h, w = a1.shape
+    if h % 2 or w % 2:
+        raise ValueError("Pooling requires even spatial dimensions")
+    pooled = a1.reshape(n, c, h // 2, 2, w // 2, 2).amax(dim=(3, 5))
     a2 = integer_conv_relu(pooled, network.conv2)
     sums = a2.sum(dim=(2, 3))
     gap = rounded_divide(sums, a2.shape[2] * a2.shape[3]).clamp(0, 127)
