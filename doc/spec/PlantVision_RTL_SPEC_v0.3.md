@@ -151,13 +151,13 @@ The lecturer's photographed reference specifies `README.md`, `Makefile`, `rtl/pa
 | Lớp | Input → Output | Phép tính |
 |---|---|---|
 | Input | 32×32×3 | RGB U8 chuyển S8 |
-| Conv1 valid 3×3, 4 output channels | 32×32×3 → 30×30×4 | 30×30×4×27 = **97.200 MAC** |
-| ReLU1 + MaxPool2×2, stride 2 | 30×30×4 → 15×15×4 | So sánh max |
-| Conv2 valid 3×3, 8 output channels | 15×15×4 → 13×13×8 | 13×13×8×36 = **48.672 MAC** |
-| ReLU2 + Global Average Pool | 13×13×8 → 8 | Tích lũy và chia 169 |
+| Conv1 **same** 3×3, padding=1, 4 output channels | 32×32×3 → 32×32×4 | 32×32×4×27 = **110.592 MAC** |
+| ReLU1 + MaxPool2×2, stride 2 | 32×32×4 → 16×16×4 | So sánh max |
+| Conv2 **same** 3×3, padding=1, 8 output channels | 16×16×4 → 16×16×8 | 16×16×8×36 = **73.728 MAC** |
+| ReLU2 + Global Average Pool | 16×16×8 → 8 | Tích lũy và chia 256 |
 | Fully Connected + Argmax | 8 → 2 → 1 nhãn | **16 MAC**, chọn điểm lớn nhất |
 
-Tổng phép nhân–cộng danh nghĩa (chưa tính điều khiển/memory/activation): **145.888 MAC mỗi ảnh**. Con số này là phép đếm kiến trúc, **không phải số chu kỳ đo được**.
+Tổng phép nhân–cộng danh nghĩa (tính cả tap zero-padding, chưa tính điều khiển/memory/activation): **184.336 MAC mỗi ảnh**. Đây là cấu hình **SAME padding thống nhất với mã PyTorch được huấn luyện và Python INT8 reference**, thay thế bảng tính valid-convolution của bản nháp trước. Nếu controller bỏ qua tap padding có giá trị 0, số phép nhân thực thi có thể thấp hơn và phải đo riêng theo PA1/PA2. Các thông số này **chưa phải số chu kỳ thực đo hoặc cấu hình D1 được phê duyệt cuối cùng**.
 
 ### D2. Quy tắc số học cần khóa ở bước pilot
 
