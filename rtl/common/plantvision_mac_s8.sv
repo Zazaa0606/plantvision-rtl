@@ -15,6 +15,7 @@
  *   overflow_o  : sticky signed INT32 accumulation overflow flag; cleared only
  *                 by reset or clear_i. Overflow saturates to INT32 min/max and
  *                 later MAC operations are ignored until the next clear_i.
+ *                 Ignored pairs must not raise mac_valid_o.
  *
  * Latency/handshake:
  *   Operand pair is captured on an active edge, updated accumulator and
@@ -64,7 +65,7 @@ module plantvision_mac_s8 (
             mac_valid_o <= 1'b0;
             overflow_o  <= 1'b0;
         end else begin
-            mac_valid_o <= mac_valid_i;
+            mac_valid_o <= mac_valid_i && !overflow_o;
             if (mac_valid_i && !overflow_o) begin
                 if (expanded_sum > 33'sd2147483647) begin
                     acc_o      <= 32'sh7fffffff;
