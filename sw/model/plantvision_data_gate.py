@@ -66,8 +66,11 @@ def safe_relative_path(value: str) -> str:
     """
     if not value or "\\" in value or ":" in value:
         raise ValueError(f"Unsafe dataset-relative image path: {value!r}")
+    segments = value.split("/")
+    if any(segment in ("", ".", "..") for segment in segments):
+        raise ValueError(f"Noncanonical dataset-relative image path: {value!r}")
     path = PurePosixPath(value)
-    if path.is_absolute() or ".." in path.parts or value.startswith("//"):
+    if path.is_absolute() or path.as_posix() != value:
         raise ValueError(f"Unsafe dataset-relative image path: {value!r}")
     if path.parts[0] != "color" or len(path.parts) < 3:
         raise ValueError(f"Expected PlantVillage COLOR image path, got {value!r}")
@@ -175,8 +178,12 @@ def select_safe_samples(
         if row.get("read_status") != "ok":
             stats["header_not_ok"] += 1
             continue
-        if not (pv_root / relative_path).is_file():
+        candidate_path = pv_root / relative_path
+        if not candidate_path.is_file():
             stats["missing_image"] += 1
+            continue
+        if (pv_root / "color").resolve() not in candidate_path.resolve().parents:
+            stats["unsafe_symlink_path"] += 1
             continue
         selected_train[canonical].append(
             LeafSample(relative_path, canonical, raw_label, group_id)
