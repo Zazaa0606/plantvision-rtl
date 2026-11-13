@@ -16,6 +16,7 @@ import argparse
 import csv
 from dataclasses import dataclass
 import json
+import hashlib
 import random
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
@@ -47,6 +48,15 @@ class LeafSample:
     canonical_class: str
     raw_label: str
     group_id: str
+
+
+def hash_file(path: Path) -> str:
+    """Fingerprint a metadata file without changing it or reading any test images."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def read_csv(path: Path) -> list[dict[str, str]]:
@@ -144,6 +154,15 @@ def select_safe_samples(
     if len(label_to_canonical) != len(selected_classes):
         raise ValueError("Multiple canonical classes use the same source label")
 
+    metadata_provenance = {
+        name: hash_file(path)
+        for name, path in (
+            ("dataset_manifest", metadata / "dataset_manifest.csv"),
+            ("shared_classes", metadata / "shared_classes.csv"),
+            ("exclusion_candidates", metadata / "train_side_exclusion_review_manifest.csv"),
+            ("leaf_group_map", pv_root / "leaf_grouping" / "leaf-map.json"),
+        )
+    }
     provisional_exclusions = {
         row["train_relative_path"]
         for row in read_csv(metadata / "train_side_exclusion_review_manifest.csv")
@@ -172,6 +191,9 @@ def select_safe_samples(
             official_test_groups[canonical].add(group_id)
             continue
         relative_path = safe_relative_path(row["relative_path"])
+        if PurePosixPath(relative_path).parts[1] != raw_label:
+            stats["label_directory_mismatch"] += 1
+            continue
         if relative_path in provisional_exclusions:
             stats["provisional_train_exclusion"] += 1
             continue
@@ -220,6 +242,13 @@ def select_safe_samples(
 
     assert {s.group_id for s in training}.isdisjoint({s.group_id for s in validation})
     report = {
+        "metadata_sha256": metadata_provenance,
+        "train_leaf_groups_sha256": hashlib.sha256(
+            "\n".join(sorted({s.group_id for s in training})).encode("utf-8")
+        ).hexdigest(),
+        "validation_leaf_groups_sha256": hashlib.sha256(
+            "\n".join(sorted({s.group_id for s in validation})).encode("utf-8")
+        ).hexdigest(),
         "status": "PILOT_CANDIDATE_ONLY_D0_NOT_FROZEN",
         "source": "PlantVillage COLOR official TRAIN; local metadata read-only",
         "class_set": class_set,
