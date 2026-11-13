@@ -15,7 +15,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Install image decoder for synthetic QA fixtures
+        run: python -m pip install Pillow==12.2.0
       - name: Run synthetic metadata safety regressions
         run: python -m unittest discover -s sw/model -p 'test_plantvision_data_gate.py' -v
+      - name: Run read-only D0 image-integrity regression fixtures
+        run: python -m unittest discover -s sw/model -p 'test_audit_leaf_group_gaps.py' -v
       - name: Scope warning
-        run: echo "Tests synthetic metadata only. Real dataset leakage/label QA and INT8 RTL verification remain open."
+        run: echo "Synthetic metadata and image QA only; real dataset sign-off, RTL and INT8 verification remain open."
