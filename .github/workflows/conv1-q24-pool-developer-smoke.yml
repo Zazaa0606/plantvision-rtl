@@ -1,0 +1,28 @@
+name: conv1-q24-pool-developer-smoke
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+permissions:
+  contents: read
+
+jobs:
+  conv1-postprocess-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install Icarus Verilog for integer RTL smoke
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog
+      - name: Compare Q24, quantized feature-map and pool buffers against Python
+        run: python sw/scripts/conv1_pool_smoke.py --full
+      - name: Verification scope
+        run: |
+          echo "Developer smoke only: no independent RTL acceptance."
+          echo "This verifies pre-ReLU Conv1 plus Q24 and MaxPool, not a complete CNN."
