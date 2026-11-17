@@ -432,3 +432,52 @@ The existing `rtl/common/plantvision_mac_s8.sv` is reused unchanged.
 
 Do not freeze D1/D2 until group technical review settles memory latency,
 interfaces, overflow handling and the downstream fixed-point requantization.
+
+---
+
+## D2 continuation — Conv1 ReLU/Q24, feature buffer and MaxPool (candidate, 2026-11-17)
+
+**Status:** Implementer-authored SystemVerilog and synthetic reference testing only.
+This section extends the D1/D2 proposal and does **not** freeze numerical or
+memory contracts or demonstrate complete CNN/VGA hardware acceptance.
+
+- `rtl/common/plantvision_relu_q24.sv` implements combinational signed INT32
+  accumulator + strictly positive signed INT32 Q24 multiplier:
+  `q = min(127, floor((max(acc, 0) * M + 2^23) / 2^24))`. Negative or zero
+  accumulators return zero. Non-positive multipliers are rejected; multiplication
+  and rounding use signed INT64, avoiding overflow for the supported 32-bit
+  operand domain.
+- `rtl/pa1/plantvision_conv1_pool_pa1.sv` instantiates the existing one-MAC
+  SAME-padded convolution controller and stores each accepted quantized byte in
+  a full-size, channel-major **post-ReLU feature buffer** (32×32×4 = 4096 bytes
+  for Conv1). Only after all convolutions finish does it read four spatial
+  neighbors sequentially, max-pool each 2×2 tile and write a channel-major
+  16×16×4 = **1024-byte pool buffer**. Both are candidate inferred memories;
+  RAM/FF implementation cost and port arbitration remain unmeasured.
+- The existing input activation/weight/bias requests remain **registered
+  synchronous one-cycle memory interfaces**, not asynchronous reads. Pool
+  output is a valid/ready stream and is stable during backpressure; the
+  pool buffer also exposes a synchronous read port. `pooled_complete_o`
+  stays set only after all pooled outputs have been accepted. On reset,
+  new start, bad multiplier or INT32 accumulation overflow, old buffer
+  contents must **not** be treated as valid results; errors abort the run.
+- A single Q24 multiplier is latched at accepted START, so software cannot
+  silently change scale halfway through inference. The testbench checks
+  multiplier changes while busy, reset mid-operation, busy START pulses,
+  overflow abort, invalid coefficient, stable output under backpressure,
+  zero padding, and one-cycle pool buffer readback.
+- **Verified developer smoke:** 98 Q24 signed boundary/random vectors and
+  10 synthetic end-to-end conv/postprocess/pooling cases PASS against
+  independent integer Python arithmetic. Conv1 dimensions produce
+  1024/1024 exact pool outputs; 16×16×4→8 dimensions produce 512/512.
+  The scalar oracle is separately checked against
+  `sw/model/int8_reference.py` using PyTorch on seeded tensors.
+  These tests do not establish independent reviewer acceptance.
+- **Measured simulation cycle counts** with synthetic stalls: Conv1 + pool
+  355,041 cycles (32×32×3→4); 16×16×4→8 232,823 cycles under this serialized
+  implementation. They are not measured Yosys PPA, true wall-clock latency,
+  actual ASIC SRAM configuration, PA2 throughput, or neural network accuracy.
+- **Remaining:** independent acceptance testbench, D0/D1 approvals, feature
+  buffer implementation/PPA review, full Conv2/GAP/FC/Argmax chaining, native
+  trained quantized weight ROM integration, VGA and end-to-end bit-exact model
+  comparison.
