@@ -520,3 +520,49 @@ checks minimum 2x2 GAP (7-bit sum), default 32x32 (15-bit sum), maximum
 plus rejection of an out-of-range width, height, odd dimensions, and
 too many channels. Seven developer-authored parameter test cases PASS
 under Icarus; independent RTL acceptance and D0/D1/D2 freeze remain open.
+
+## D2 PA1 TRAIN-only quantized ROM replay (2026-11-17, PROVISIONAL)
+
+The dataset-gated pilot can be trained and exported without committing any
+image, trained checkpoint, or ROM source artifact to Git. A local-only
+integration script is sw/scripts/pa1_train_rom_replay.py.
+
+Reproduction command (run from repository; use a fresh output directory
+outside BOTH repositories):
+python sw/scripts/pa1_train_rom_replay.py --research-root <NongLam-root> --output-dir <private-temp-dir> --epochs 5 --batch-size 64 --seed 2026 --iverilog <iverilog-path>
+
+- Data Gate filters PlantVillage COLOR official TRAIN into safe leaf-group
+  subsets. The script trains on TRAIN only, calibrates INT8 on TRAIN only,
+  and replays exactly one selected TRAIN-derived 32x32 centered RGB sample.
+  The internal-validation portion is excluded entirely from replay.
+  Official PlantVillage TEST and PlantDoc TEST are NOT accessed or scored.
+- A new quantized TinyCNN is trained from scratch using the same model
+  architecture and seed (five pilot epochs by default). There was no
+  committed, frozen, reviewed checkpoint. The training is a **provisional
+  technical pilot** pending D0/D1, not an approved production model or an
+  accuracy result.
+- weight_rom_layout.build_rom_images emits conv1/conv2/FC signed INT8
+  weights, signed INT32 biases and two Q24 coefficients in canonical
+  fixed-width one-word-per-line hex layout.
+  A TRAIN-derived 32x32 centered CHW INT8 input ROM is also created.
+  The script calls the preexisting PA1 module with the actual exported
+  ROMs and compares both signed FC scores and the class bit with the
+  existing PyTorch integer_predict() golden. All outputs stay in a fresh
+  private directory outside the checkouts; never commit ROMs, test image
+  values, generated testbench, compiled RTL, or any trained model artifact.
+- Reproducibility evidence is saved beside the exported ROMs in a local
+  provisional_replay_manifest.json, including data-scope declaration,
+  seed, epochs, class mapping, count, Q24 coefficients, both signed scores,
+  and SHA256 for each generated ROM. The source file path is hashed
+  rather than exposing a source filename in the manifest.
+- On the 2026-11-17 local Zazaa TRAIN-only 5-epoch run, the Data Gate
+  selected 1,248 TRAIN and 311 reserved internal-val images (the latter
+  were **not used**). The one TRAIN-derived input yielded signed scores
+  **1318 and -31, predicted class 0**, with the PA1 RTL matching the
+  integer_predict() result exactly in **580,673 synthetic-clock cycles**
+  under a one-cycle registered ROM protocol. This is one replay case,
+  not accuracy, generalization, independent TB acceptance or hardware PPA.
+- The script itself creates its score-checking bench and is therefore
+  **not independent verification**. A separate reviewer must author and
+  run a testbench from the signed ROM/manifest contract without copying
+  the generator, and review D0/D1 before considering D2 acceptance.
