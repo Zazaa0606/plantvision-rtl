@@ -1,0 +1,35 @@
+name: pa1-full-cnn-developer-smoke
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  pa1-full-cnn-integer-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install Icarus Verilog
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog
+      - name: Install pinned Python numeric reference
+        run: |
+          python -m pip install numpy==2.4.4
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.12.1
+      - name: Compare complete synthetic CNN classifier with integer Torch
+        run: python sw/scripts/pa1_full_cnn_smoke.py --full
+      - name: Validate GAP width and unsupported parameter guards
+        run: python sw/scripts/pa1_gap_parameter_smoke.py
+      - name: Verification limitation
+        run: |
+          echo "Developer-authored synthetic RTL/Python smoke only."
+          echo "No trained model weights, independent acceptance TB, VGA or PPA."
