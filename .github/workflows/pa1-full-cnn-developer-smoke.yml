@@ -27,6 +27,8 @@ jobs:
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.12.1
       - name: Compare complete synthetic CNN classifier with integer Torch
         run: python sw/scripts/pa1_full_cnn_smoke.py --full
+      - name: Validate GAP width and unsupported parameter guards
+        run: python sw/scripts/pa1_gap_parameter_smoke.py
       - name: Verification limitation
         run: |
           echo "Developer-authored synthetic RTL/Python smoke only."

@@ -496,3 +496,27 @@ Implementation: rtl/pa1/plantvision_tiny_cnn_pa1.sv. This remains a two-class IN
 - Implementer-authored synthetic RTL/Python smoke: sw/scripts/pa1_full_cnn_smoke.py. All 14/14 Icarus scenarios PASS: two independent full-resolution 32x32 synthetic images; deterministic scores of both classes and final class bit agree exactly with scalar Python and existing sw/model/int8_reference.py integer_predict(). Other scenarios exercise class-0 tie, class-1 win, reset during Conv1, repeat START without reset, changed coefficient inputs, busy START pulses, invalid Q24, and INT32 overflow aborts in Conv1, Conv2 and FC.
 - Full-size synthetic simulations reported 580,673 clock cycles per inference with zero external ROM wait states. This is simulation-only and cannot be used as actual measured silicon/FPGA frequency, power, area or overall VGA performance.
 - Limitations: independently authored hardware acceptance TB, verified trained CNN weight ROM images, complete PlantVision demo/VGA, Verilator, Yosys/SKY130 PPA, D0/D1 approval, and PA2 4-MAC comparison are NOT RUN. PlantVillage official TEST and PlantDoc TEST were NOT used in these tests. PR must remain Draft pending review.
+
+### P3 follow-up: GAP accumulator width and parameter contract (2026-11-17)
+
+The previous candidate used a fixed unsigned 32-bit GAP sum and 32-bit
+half-away rounding addition. The revised plantvision_tiny_cnn_pa1.sv
+derives GAP_SUM_W = ceil(log2(127*GAP_SIZE + floor(GAP_SIZE/2) + 1))
+from a **64-bit unsigned elaboration constant**. gap_sum, gap_sum_next
+and gap_rounded all have this width. This prevents accidental truncation
+of the nonnegative 0..127 activation sum plus the rounding offset for the
+supported parameter domain. GAP_SIZE=(IMG_W/2)*(IMG_H/2).
+
+The **explicitly supported provisional parameter range** is even positive
+2 <= IMG_W, IMG_H <= 128 and 1 <= C0, C1, C2 <= 32. Unsupported
+parameters trigger an elaborated simulation $fatal rather than giving
+incorrect arithmetic; actual synthesizer/silicon capacity for shapes other
+than the 32x32 pilot has NOT been measured. This is a hardware candidate
+contract, not a promise of 128x128 FPGA implementation.
+
+Synthetic parameter-edge test in sw/scripts/pa1_gap_parameter_smoke.py
+checks minimum 2x2 GAP (7-bit sum), default 32x32 (15-bit sum), maximum
+128x128 (19-bit sum) including last activation value 127 and rounding,
+plus rejection of an out-of-range width, height, odd dimensions, and
+too many channels. Seven developer-authored parameter test cases PASS
+under Icarus; independent RTL acceptance and D0/D1/D2 freeze remain open.

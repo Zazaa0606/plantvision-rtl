@@ -83,6 +83,25 @@ module plantvision_tiny_cnn_pa1 #(
     localparam integer PH = IMG_H/2;
     localparam integer GAP_SIZE = PW*PH;
     localparam integer GAP_W = (GAP_SIZE <= 1) ? 1 : $clog2(GAP_SIZE);
+    // GAP activation is in [0,127]. Both accumulation AND half-away
+    // rounding offset need room. Use a 64-bit constant during elaboration
+    // to avoid truncating the width calculation before $clog2().
+    localparam longint unsigned GAP_ROUND_MAX =
+        64'd127 * GAP_SIZE + GAP_SIZE/2;
+    localparam integer GAP_SUM_W = (GAP_ROUND_MAX < 2) ? 1 :
+                                   $clog2(GAP_ROUND_MAX + 64'd1);
+    localparam logic [GAP_SUM_W-1:0] GAP_ROUND_HALF = GAP_SIZE/2;
+    // The candidate architecture is only specified for these bounded
+    // image sizes; guard against silently overflowing 32-bit addresses,
+    // unbounded buffer inference and unsupported odd pool dimensions.
+    generate
+        if (IMG_W < 2 || IMG_W > 128 || IMG_H < 2 || IMG_H > 128 ||
+            IMG_W % 2 != 0 || IMG_H % 2 != 0 ||
+            C0 < 1 || C0 > 32 || C1 < 1 || C1 > 32 ||
+            C2 < 1 || C2 > 32) begin : unsupported_parameters
+            initial $fatal(1, "Unsupported PA1 CNN dimensions/channels");
+        end
+    endgenerate
     localparam integer C2_CH_W = (C2 <= 1) ? 1 : $clog2(C2);
     localparam integer P_AW = (PW*PH*C1 <= 1) ? 1 : $clog2(PW*PH*C1);
     localparam integer C2_O_AW = (PW*PH*C2 <= 1) ? 1 : $clog2(PW*PH*C2);
@@ -117,11 +136,12 @@ module plantvision_tiny_cnn_pa1 #(
     logic c2_invalid;
     logic signed [31:0] c1_multiplier_reg;
     logic signed [31:0] c2_multiplier_reg;
-    logic [31:0] gap_sum;
+    logic [GAP_SUM_W-1:0] gap_sum;
     logic [GAP_W-1:0] gap_pos;
     logic [C2_CH_W-1:0] gap_channel;
     logic [7:0] gap_data [0:C2-1];
-    logic [31:0] gap_sum_next;
+    logic [GAP_SUM_W-1:0] gap_sum_next;
+    logic [GAP_SUM_W-1:0] gap_rounded;
 
     logic fc_class;
     logic [C2_CH_W-1:0] fc_idx;
@@ -137,7 +157,8 @@ module plantvision_tiny_cnn_pa1 #(
     assign fc_clear = (state == ST_FC_BIAS_SET);
     assign fc_mac_valid = (state == ST_FC_W_APPLY);
     assign fc_accept_last = (fc_idx == C2-1);
-    assign gap_sum_next = gap_sum + {24'd0, c2_q};
+    assign gap_sum_next = gap_sum + c2_q;
+    assign gap_rounded = gap_sum_next + GAP_ROUND_HALF;
 
     plantvision_conv1_pool_pa1 #(
         .IN_W(IMG_W), .IN_H(IMG_H), .IN_C(C0), .OUT_C(C1)
@@ -203,7 +224,7 @@ module plantvision_tiny_cnn_pa1 #(
             conv2_start <= 1'b0;
             c1_multiplier_reg <= 32'sd0;
             c2_multiplier_reg <= 32'sd0;
-            gap_sum <= 32'd0;
+            gap_sum <= '0;
             gap_pos <= '0;
             gap_channel <= '0;
             fc_class <= 1'b0;
@@ -220,7 +241,7 @@ module plantvision_tiny_cnn_pa1 #(
                         score0_o <= 32'sd0;
                         score1_o <= 32'sd0;
                         error_o <= 1'b0;
-                        gap_sum <= 32'd0;
+                        gap_sum <= '0;
                         gap_pos <= '0;
                         gap_channel <= '0;
                         fc_class <= 1'b0;
@@ -255,11 +276,10 @@ module plantvision_tiny_cnn_pa1 #(
                 ST_CONV2: begin
                     if (c2_out_valid) begin
                         if (gap_pos == GAP_SIZE-1) begin
-                            // Inputs [0,127] and GAP_SIZE bounded by IMG_W*IMG_H;
-                            // sum fits 32 bits for chosen pilot shapes.
-                            gap_data[gap_channel] <=
-                                (gap_sum_next + GAP_SIZE/2) / GAP_SIZE;
-                            gap_sum <= 32'd0;
+                            // GAP_ROUND_MAX bounds the sum plus half-away
+                            // offset across all supported image geometries.
+                            gap_data[gap_channel] <= gap_rounded / GAP_SIZE;
+                            gap_sum <= '0;
                             gap_pos <= '0;
                             if (gap_channel != C2-1)
                                 gap_channel <= gap_channel + 1'b1;
