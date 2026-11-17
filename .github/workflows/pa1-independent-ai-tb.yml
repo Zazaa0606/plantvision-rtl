@@ -1,0 +1,35 @@
+name: pa1-independent-ai-tb
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  pa1-independent-synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Icarus Verilog
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog
+      - name: Compile separately authored self-checking SystemVerilog bench
+        run: |
+          iverilog -g2012 -Wall -s tb_pa1_cnn_independent -o /tmp/pa1_independent.vvp \
+            tb/tb_pa1_cnn_independent.sv \
+            rtl/pa1/plantvision_tiny_cnn_pa1.sv \
+            rtl/pa1/plantvision_conv1_pool_pa1.sv \
+            rtl/pa1/plantvision_conv_pa1.sv \
+            rtl/common/plantvision_relu_q24.sv \
+            rtl/common/plantvision_mac_s8.sv
+      - name: Run synthetic self-checking independent AI bench
+        run: vvp /tmp/pa1_independent.vvp
+      - name: Scope
+        run: |
+          echo "Independent AI-authored synthetic checker; not human D2 signoff."
+          echo "TRAIN-derived ROMs and checkpoints are NOT available in CI."
