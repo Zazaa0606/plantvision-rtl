@@ -111,6 +111,33 @@ module plantvision_conv1_pool_pa1 #(
     logic [7:0] pool_result;
     logic final_pool_output;
 
+    // Verification-only CHW address/transaction contract. These counters and
+    // fatal checks are excluded entirely from Yosys synthesis by SYNTHESIS.
+    // An upstream Conv1 scheduler changing output order must fail fast,
+    // rather than silently assigning maxima to the wrong pool addresses.
+`ifndef SYNTHESIS
+    integer accepted_feature_count;
+    always @(posedge clk_50) begin
+        if (!rst_n) begin
+            accepted_feature_count <= 0;
+        end else if (state == ST_IDLE && start_i) begin
+            accepted_feature_count <= 0;
+        end else begin
+            if (state == ST_RUN && conv_out_valid && conv_out_ready) begin
+                if (conv_out_addr !== accepted_feature_count)
+                    $fatal(1, "Conv1 CHW stream address mismatch: got %0d expected %0d",
+                           conv_out_addr, accepted_feature_count);
+                accepted_feature_count <= accepted_feature_count + 1;
+            end
+            if (state == ST_RUN && conv_done && !conv_error &&
+                !invalid_multiplier &&
+                accepted_feature_count != OUT_C*IN_H*IN_W)
+                $fatal(1, "Conv1 CHW stream incomplete: %0d of %0d",
+                       accepted_feature_count, OUT_C*IN_H*IN_W);
+        end
+    end
+`endif
+
     assign conv_out_ready = (state == ST_RUN);
     assign pool_valid_o = (state == ST_POOL_OUT);
     assign pool_data_o = $signed(pool_result);

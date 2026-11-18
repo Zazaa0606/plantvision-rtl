@@ -720,7 +720,11 @@ the same 2x2 maxima **as accepted Conv1 outputs arrive in CHW
   optimization does not modify the algorithm, weights, Q24 scale,
   2-class decision rule, nor the Conv2/FC datapath. It relies on
   the existing Conv1 contract that outputs are accepted sequentially
-  in CHW order, with no holes in the output address stream.
+  in CHW order, with no holes in the output address stream. A new
+  simulation-only CHW assertion checks every accepted Conv1 out_addr
+  against its expected sequential index and checks the exact accepted
+  output count before a successful conv_done. It is disabled for Yosys
+  with the SYNTHESIS define and adds no synthesized register/cell.
 
 **Reproducible generic Yosys baseline (nominal PA1 32x32 3→4→8):**
 
