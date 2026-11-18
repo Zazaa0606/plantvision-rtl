@@ -3,7 +3,9 @@
 // Reference calculation uses only the mathematical SAME/OIHW/CHW contract.
 // No PA2 internal state or implementer smoke-test vectors are consulted.
 module tb_pa2_conv4_independent;
-`ifdef PA2_C1
+`ifdef PA2_LARGE
+    localparam integer W = 32, H = 32, IC = 3, OC = 4;
+`elsif PA2_C1
     localparam integer W = 4, H = 4, IC = 1, OC = 2;
 `else
     localparam integer W = 4, H = 4, IC = 3, OC = 2;
@@ -13,7 +15,11 @@ module tb_pa2_conv4_independent;
     localparam integer GROUPS = (TAPS+3)/4;
     localparam integer ACT_AW = $clog2(ACT_N);
     localparam integer WGT_AW = $clog2(WGT_N);
+    localparam integer BIAS_AW = $clog2(OC);
     localparam integer OUT_AW = $clog2(OUT_N);
+    localparam integer JOB_LIMIT = OUT_N*(GROUPS*5+20)+1000;
+    localparam integer GLOBAL_LIMIT = JOB_LIMIT*8;
+    localparam integer EXPECTED_ACT_READS = OC*IC*(3*W-2)*(3*H-2);
     reg clk = 0;
     always #5 clk = ~clk;
     reg rst_n = 0;
@@ -25,7 +31,7 @@ module tb_pa2_conv4_independent;
     wire [3:0] act_req_o, weight_req_o;
     wire [4*ACT_AW-1:0] act_addr_o;
     wire [4*WGT_AW-1:0] weight_addr_o;
-    wire [0:0] bias_addr_o;
+    wire [BIAS_AW-1:0] bias_addr_o;
     wire [OUT_AW-1:0] out_addr_o;
     wire signed [31:0] out_acc_o;
     // Nonzero inactive-lane value detects accidental use of stale ROM data
@@ -78,14 +84,14 @@ module tb_pa2_conv4_independent;
     end
 
     // Synthetic patterns include negative values and INT8 endpoints.
-    // Mode 2 constructs an intermediate (prefix) overflow that cancels
-    // later within the same four-tap group. An end-of-group-only check
-    // would therefore be wrong even though the final sum fits INT32.
+    // Modes 2/3 construct positive/negative prefix overflow cancelled by
+    // the next tap in the same four-tap group. Mode 4 isolates signed
+    // weights in the final, incomplete group with a negative bias.
     task automatic fill_rom(input integer mode);
         integer i;
         begin
             for (i = 0; i < ACT_N; i = i+1) begin
-                if (mode == 2) activations[i] = 8'sd1;
+                if (mode == 2 || mode == 3) activations[i] = 8'sd1;
                 else if (mode == 1)
                     activations[i] = (i%11==0) ? -128 :
                                      (i%13==0) ? 127 : ((i*7+5)%31)-15;
@@ -93,26 +99,35 @@ module tb_pa2_conv4_independent;
                     activations[i] = (i*17+13)%45-22;
             end
             for (i = 0; i < WGT_N; i = i+1) begin
-                if (mode == 2) weights[i] = 0;
+                if (mode == 2 || mode == 3 || mode == 4) weights[i] = 0;
                 else if (mode == 1)
                     weights[i] = (i%17==0) ? -128 :
                                  (i%19==0) ? 127 : ((i*5+9)%17)-8;
                 else
                     weights[i] = (i*11+7)%23-11;
             end
-            if (mode == 2) begin
+            for (i = 0; i < OC; i = i+1) begin
+                if (mode == 2 || mode == 3) biases[i] = 0;
+                else if (mode == 4) biases[i] = -10000-137*i;
+                else if (mode == 1)
+                    biases[i] = (i%2==0) ? -325-17*i : 917+19*i;
+                else
+                    biases[i] = (i%2==0) ? 128+23*i : -79-11*i;
+            end
+            if (mode == 2 || mode == 3) begin
                 // At output (oc,y,x)=(0,0,0), taps 0..3 are padded,
-                // tap 4 is +127 and tap 5 is -127. Prefix[1] overflows.
-                weights[4] = 127;
-                weights[5] = -127;
-                biases[0] = 32'sh7fff_fff0;
-                biases[1] = 0;
-            end else if (mode == 1) begin
-                biases[0] = -325;
-                biases[1] = 917;
-            end else begin
-                biases[0] = 128;
-                biases[1] = -79;
+                // tap 4 crosses the INT32 limit and tap 5 cancels it.
+                weights[4] = (mode == 2) ? 127 : -127;
+                weights[5] = (mode == 2) ? -127 : 127;
+                biases[0] = (mode == 2) ? 32'sh7fff_fff0 : -32'sh7fff_fff0;
+            end else if (mode == 4) begin
+                for (i = 0; i < OC; i = i+1) begin
+                    // For IC=3, exactly these three taps form group 7.
+                    // The unused fourth lane must not contribute stale ROM.
+                    weights[i*TAPS+TAPS-3] = 31+i;
+                    weights[i*TAPS+TAPS-2] = -43-i;
+                    weights[i*TAPS+TAPS-1] = 57+i;
+                end
             end
         end
     endtask
@@ -148,7 +163,8 @@ module tb_pa2_conv4_independent;
     integer ticks=0, seen=0, bias_reads=0, groups_seen=0;
     integer group_in_output=0, weight_reads=0, act_reads=0;
     integer padded_reads=0, stall_cycles=0, busy_start_pulses=0;
-    integer completed=0, aborted=0;
+    integer completed=0, aborted=0, partial_groups=0;
+    integer last_act_addr_hits=0, last_weight_addr_hits=0, last_output_hits=0;
     reg job_active=0, expect_abort=0, hold_watch=0;
     reg [OUT_AW-1:0] held_addr=0;
     reg signed [31:0] held_acc=0;
@@ -173,7 +189,7 @@ module tb_pa2_conv4_independent;
     always @(posedge clk) begin
         if (rst_n) begin
             ticks = ticks+1;
-            if (ticks > 12000) $fatal(1, "PA2 independent TB global timeout");
+            if (ticks > GLOBAL_LIMIT) $fatal(1, "PA2 independent TB global timeout");
             if (job_active) begin
                 if (start_i && busy_o) busy_start_pulses=busy_start_pulses+1;
                 if (!busy_o && !done_o && !kick)
@@ -220,7 +236,13 @@ module tb_pa2_conv4_independent;
                                    seen, group_in_output, lane, actual_aa,
                                    expected_aa, actual_wa, expected_wa);
                         if (expected_wgt_mask[lane]) weight_reads=weight_reads+1;
-                        if (expected_act_mask[lane]) act_reads=act_reads+1;
+                        if (expected_wgt_mask[lane] && actual_wa==WGT_N-1)
+                            last_weight_addr_hits=last_weight_addr_hits+1;
+                        if (expected_act_mask[lane]) begin
+                            act_reads=act_reads+1;
+                            if (actual_aa==ACT_N-1)
+                                last_act_addr_hits=last_act_addr_hits+1;
+                        end
                         else if (expected_wgt_mask[lane]) padded_reads=padded_reads+1;
                     end
                     if (act_req_o !== expected_act_mask ||
@@ -228,6 +250,11 @@ module tb_pa2_conv4_independent;
                         $fatal(1, "ROM request mask mismatch out=%0d group=%0d act=%b/%b weight=%b/%b",
                                seen, group_in_output, act_req_o, expected_act_mask,
                                weight_req_o, expected_wgt_mask);
+                    if (group_in_output==GROUPS-1) begin
+                        if (expected_wgt_mask !== ((1 << (TAPS%4))-1))
+                            $fatal(1, "Trailing partial-group lane mask mismatch");
+                        partial_groups=partial_groups+1;
+                    end
                     groups_seen=groups_seen+1;
                     group_in_output=group_in_output+1;
                 end
@@ -251,6 +278,7 @@ module tb_pa2_conv4_independent;
                         $fatal(1, "Scalar mismatch CHW[%0d]: RTL addr=%0d value=%0d golden=%0d",
                                seen, out_addr_o, out_acc_o, golden[seen]);
                     if (out_ready_i) begin
+                        if (seen==OUT_N-1) last_output_hits=last_output_hits+1;
                         seen=seen+1;
                         group_in_output=0;
                     end
@@ -278,7 +306,7 @@ module tb_pa2_conv4_independent;
             if (busy_o!==0 || done_o!==0)
                 $fatal(1, "Job started while DUT not idle");
             fill_rom(mode);
-            if (mode!=2) compute_golden();
+            if (mode!=2 && mode!=3) compute_golden();
             seen=0;
             bias_reads=0;
             groups_seen=0;
@@ -288,8 +316,12 @@ module tb_pa2_conv4_independent;
             padded_reads=0;
             stall_cycles=0;
             busy_start_pulses=0;
+            partial_groups=0;
+            last_act_addr_hits=0;
+            last_weight_addr_hits=0;
+            last_output_hits=0;
             hold_watch=0;
-            expect_abort=(mode==2);
+            expect_abort=(mode==2 || mode==3);
             job_active=1;
             kick=1;
             @(negedge clk);
@@ -303,43 +335,59 @@ module tb_pa2_conv4_independent;
         integer count;
         begin
             count=0;
-            while (!done_o && count<3500) begin
+            while (!done_o && count<JOB_LIMIT) begin
                 @(negedge clk);
                 count=count+1;
             end
             if (!done_o) $fatal(1, "Job timeout mode=%0d", mode);
             if (busy_o || out_valid_o)
                 $fatal(1, "DONE must deassert BUSY and VALID");
-            if (mode==2) begin
+            if (mode==2 || mode==3) begin
                 if (!error_o || seen!=0 || bias_reads!=1 || groups_seen!=2)
                     $fatal(1, "Prefix-overflow abort wrong: err=%b out=%0d bias=%0d groups=%0d",
                            error_o,seen,bias_reads,groups_seen);
                 aborted=aborted+1;
-                $display("PA2_PREFIX_OVERFLOW_PASS outputs=%0d issued_groups=%0d",seen,groups_seen);
+                if (mode==2)
+                    $display("PA2_PREFIX_OVERFLOW_PASS outputs=%0d issued_groups=%0d",seen,groups_seen);
+                else
+                    $display("PA2_PREFIX_UNDERFLOW_PASS outputs=%0d issued_groups=%0d",seen,groups_seen);
             end else begin
                 if (error_o || seen!=OUT_N || bias_reads!=OUT_N ||
                     groups_seen!=OUT_N*GROUPS ||
-                    weight_reads!=OUT_N*TAPS || act_reads!=200*IC ||
-                    padded_reads!=88*IC || stall_cycles<4 ||
-                    busy_start_pulses==0)
+                    weight_reads!=OUT_N*TAPS || act_reads!=EXPECTED_ACT_READS ||
+                    padded_reads!=OUT_N*TAPS-EXPECTED_ACT_READS ||
+                    partial_groups!=OUT_N || last_act_addr_hits==0 ||
+                    last_weight_addr_hits==0 || last_output_hits!=1 ||
+                    stall_cycles<4 || busy_start_pulses==0)
                     $fatal(1, "Coverage/stream mismatch mode=%0d: error=%b out=%0d bias=%0d groups=%0d weight=%0d act=%0d pad=%0d stall=%0d busy_start=%0d",
                            mode,error_o,seen,bias_reads,groups_seen,weight_reads,
                            act_reads,padded_reads,stall_cycles,busy_start_pulses);
                 completed=completed+1;
-                $display("PA2_SCALAR_PASS mode=%0d outputs=%0d groups=%0d weight_reads=%0d act_reads=%0d padding=%0d stalls=%0d busy_start=%0d",
-                         mode,seen,groups_seen,weight_reads,act_reads,padded_reads,
+                $display("PA2_SCALAR_PASS mode=%0d shape=%0dx%0d C=%0d OC=%0d outputs=%0d groups=%0d weight_reads=%0d act_reads=%0d padding=%0d tail_groups=%0d last_addr_hits=%0d/%0d stalls=%0d busy_start=%0d",
+                         mode,W,H,IC,OC,
+                         seen,groups_seen,weight_reads,act_reads,padded_reads,
+                         partial_groups,last_act_addr_hits,last_weight_addr_hits,
                          stall_cycles,busy_start_pulses);
             end
             job_active=0;
             @(negedge clk);
             if (done_o) $fatal(1, "done_o was not a one-cycle pulse");
-            if (mode==2 && !error_o)
+            if ((mode==2 || mode==3) && !error_o)
                 $fatal(1, "Overflow error flag was not sticky in idle");
         end
     endtask
 
     initial begin
         reset_dut();
+`ifdef PA2_LARGE
+        begin_job(4);
+        finish_job(4);
+        begin_job(0);
+        finish_job(0);
+        if (completed!=2 || aborted!=0)
+            $fatal(1, "Wrong 32x32 completion counts");
+        $display("PA2_32X32_BOUNDARY_ALL_PASS full_jobs=%0d output_end=%0d",completed,OUT_N-1);
+`else
         begin_job(0);
         finish_job(0);
         // Two consecutive full jobs without reset, with changed ROM tensors.
@@ -355,13 +403,26 @@ module tb_pa2_conv4_independent;
         finish_job(1);
         begin_job(2);
         finish_job(2);
+        begin_job(3);
+        finish_job(3);
+`ifndef PA2_C1
+        begin_job(4);
+        finish_job(4);
+`endif
         // START clears the sticky overflow error and permits valid outputs.
         begin_job(0);
         finish_job(0);
-        if (completed!=4 || aborted!=1)
+        if (completed!=(
+`ifdef PA2_C1
+            4
+`else
+            5
+`endif
+            ) || aborted!=2)
             $fatal(1, "Wrong test scenario completion counts");
         $display("PA2_INDEPENDENT_ALL_PASS full_jobs=%0d overflow_aborts=%0d reset_retry=1",
                  completed,aborted);
+`endif
         $finish;
     end
 endmodule

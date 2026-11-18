@@ -51,24 +51,31 @@ def main() -> int:
             if not source.is_file():
                 raise FileNotFoundError(str(source))
         with tempfile.TemporaryDirectory(prefix="plantvision_pa2_independent_") as directory:
-            for channels in (1, 3):
-                binary = Path(directory) / f"pa2_conv4_c{channels}.vvp"
+            for label, flags, channels, out_channels in (
+                ("4x4_c1", ["-DPA2_C1"], 1, 2),
+                ("4x4_c3", [], 3, 2),
+                ("32x32_c3_oc4", ["-DPA2_LARGE"], 3, 4),
+            ):
+                binary = Path(directory) / f"pa2_conv4_{label}.vvp"
                 compile_cmd = [
                     executable("iverilog"), "-g2012", "-Wall",
-                    *([] if channels == 3 else ["-DPA2_C1"]),
+                    *flags,
                     "-s", "tb_pa2_conv4_independent", "-o", str(binary),
                     *(str(source) for source in SOURCES),
                 ]
                 subprocess.run(compile_cmd, cwd=ROOT, check=True, timeout=60)
-                print(f"PA2_INDEPENDENT_BUILD_PASS IN_C={channels}", flush=True)
+                print(f"PA2_INDEPENDENT_BUILD_PASS {label} IN_C={channels} OUT_C={out_channels}", flush=True)
                 subprocess.run(
-                    [executable("vvp"), str(binary)], cwd=ROOT, check=True, timeout=60
+                    [executable("vvp"), str(binary)], cwd=ROOT, check=True,
+                    timeout=180 if label.startswith("32x32") else 60,
                 )
-                print(f"PA2_INDEPENDENT_SIM_PASS IN_C={channels} synthetic_only", flush=True)
+                print(f"PA2_INDEPENDENT_SIM_PASS {label} IN_C={channels} OUT_C={out_channels} synthetic_only", flush=True)
+                if label.startswith("32x32"):
+                    continue
                 cycle_binary = Path(directory) / f"pa1_vs_pa2_c{channels}.vvp"
                 cycle_cmd = [
                     executable("iverilog"), "-g2012", "-Wall",
-                    *([] if channels == 3 else ["-DPA2_C1"]),
+                    *flags,
                     "-s", "tb_pa2_pa1_cycle_compare", "-o", str(cycle_binary),
                     *(str(source) for source in COMPARE_SOURCES),
                 ]
