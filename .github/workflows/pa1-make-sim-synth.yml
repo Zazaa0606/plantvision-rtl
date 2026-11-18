@@ -1,0 +1,67 @@
+name: pa1-make-sim-synth
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  independent-ai-rtl-simulation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Icarus for PA1 self-check
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog make
+      - name: Exercise make sim in the instructor-compatible entrypoint
+        run: make sim
+      - name: Scope
+        run: |
+          echo "4x4 and 32x32 synthetic independent AI testbench."
+          echo "Not trained ROM, VGA, physical timing, or independent human signoff."
+
+  generic-pa1-synthesis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Yosys
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends yosys make
+      - name: Verify synthesis-flow contracts
+        run: python3 -m unittest discover -s sw/model -p 'test_run_synth.py' -v
+      - name: Synthesize nominal 32x32 PA1 and collect GENERIC ONLY stats
+        run: make synth
+      - name: Check that the report never claims mapped physical PPA
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("build/synth/pa1_nominal_generic.json")
+          result=json.loads(p.read_text(encoding="utf-8"))
+          assert result["status"] == "PASS"
+          assert result["size"] == "nominal"
+          assert result["flow"] == "generic"
+          assert result["sky130_area_um2"] is None
+          assert result["fmax_hz"] is None
+          assert result["dynamic_power_w"] is None
+          assert result["statistics"]["generic_or_mapped_cell_total"] > 0
+          print("GENERIC_SYNTH_REPORT_VALIDATED", p)
+          PY
+      - name: Upload reproducible generic Yosys evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pa1-nominal-generic-yosys
+          path: |
+            build/synth/pa1_nominal_generic.json
+            build/synth/pa1_nominal_generic.log
+            build/synth/pa1_nominal_generic.ys
+          if-no-files-found: warn

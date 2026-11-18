@@ -148,11 +148,15 @@ module plantvision_tiny_cnn_pa1 #(
 
     logic fc_class;
     logic [C2_CH_W-1:0] fc_idx;
+    logic signed [7:0] fc_activation;
     logic fc_clear, fc_mac_valid;
     logic signed [31:0] fc_acc;
     logic fc_overflow;
     logic fc_accept_last;
 
+    // Explicit signed wire avoids a Yosys 0.33 frontend crash on a casted
+    // variable-indexed unpacked-array expression in a port connection.
+    assign fc_activation = gap_data[fc_idx];
     assign fc_weight_req_o = (state == ST_FC_W_REQ);
     assign fc_weight_addr_o = (fc_class * C2 + fc_idx);
     assign fc_bias_req_o = (state == ST_FC_BIAS_REQ);
@@ -208,7 +212,7 @@ module plantvision_tiny_cnn_pa1 #(
     plantvision_mac_s8 fc_mac (
         .clk_50(clk_50), .rst_n(rst_n), .clear_i(fc_clear),
         .bias_i(fc_bias_data_i), .mac_valid_i(fc_mac_valid),
-        .activation_i($signed(gap_data[fc_idx])),
+        .activation_i(fc_activation),
         .weight_i(fc_weight_data_i),
         .acc_o(fc_acc), .mac_valid_o(), .overflow_o(fc_overflow)
     );
