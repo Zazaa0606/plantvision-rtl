@@ -686,3 +686,68 @@ closes the specific **false-PASS reporting mechanism** but does not
 by itself deliver actual SKY130 mapped results, static timing analysis,
 power, PA2 4-MAC comparison or VGA integration. Those still require
 a reviewed suitable PVT library, defined constraints and implementation.
+
+## PA1 Conv1 streaming 2x2 MaxPool memory optimization (2026-11-18, Draft)
+
+The original PA1 Conv1 postprocessing stored the **entire**
+32x32x4 = 4096 byte post-ReLU feature map, then read every four
+feature values in a separate 2x2 MaxPool pass and stored a second
+16x16x4 = 1024-byte pooled map. Yosys lowered these arrays into
+generic FF/MUX logic, costing ~41k generic FF primitives in the
+flattened nominal PA1.
+
+The revised candidate eliminates **feature_mem[4096]** and computes
+the same 2x2 maxima **as accepted Conv1 outputs arrive in CHW
+(channel, row, column) order**:
+- For an even column, latch the first of two horizontally adjacent
+  quantized unsigned activations into one 8-bit register.
+- For an odd column, take max(first, second). During an even row,
+  retain this in a POOL_W-entry byte row-max buffer (16x8 = 128 bits
+  in the 32x32 default). During an odd row, compare to the
+  corresponding previous-row maximum and write the completed
+  pooled output into the original CHW pooled RAM at sequential
+  address; advance the write address only on odd row/column.
+- After Conv1 reports normal completion, replay the pooled RAM
+  through the existing pool_valid/pool_ready/pool_addr/pool_data
+  interface. The replay uses one synchronous read state and holds
+  its result under backpressure. The original synchronous
+  pool_read_req/addr/data port to Conv2 is **unchanged**. Buffer data
+  becomes valid externally only after pooled_complete_o.
+- Reset and new accepted START clear row/column and pooled write
+  counters. The pipeline still aborts on invalid Q24 or MAC overflow
+  and preserves the prior error/result-valid transaction behavior.
+- There is **no additional image or private ROM source**. This
+  optimization does not modify the algorithm, weights, Q24 scale,
+  2-class decision rule, nor the Conv2/FC datapath. It relies on
+  the existing Conv1 contract that outputs are accepted sequentially
+  in CHW order, with no holes in the output address stream.
+
+**Reproducible generic Yosys baseline (nominal PA1 32x32 3→4→8):**
+
+| Measure | Before (PR15 exact baseline) | Streaming candidate |
+| --- | ---: | ---: |
+| Flattened generic cells (no ABC) | 113001 | 38781 |
+| Generic FF-family primitives | 41430 | 8795 |
+| Longest topological combinational path (ltp -noff) | 71 | 73 |
+
+This represents **65.7% fewer generic cells** and **78.8% fewer
+generic flip-flop primitives**. The logical path depth increased
+by 2 levels, so no claim of improved Fmax is made. The remaining
+16x16x4 pooled memory is still represented by generic FFs in this
+Yosys configuration: SRAM/FPGA block memory mapping is not yet
+validated. The new CI nominal synthesis gate enforces a margin
+of fewer than 60000 generic cells and fewer than 20000 FF cells
+to catch regression to a full feature buffer, not to claim physical
+resource availability.
+
+**RTL functional evidence:** separately AI-authored self-checking
+testbench runs at 4x4 and 32x32 with nine scenarios each (Conv1,
+Pool, Conv2, GAP, signed FC, tie, reset and overflow). The
+implementer smoke runs 10 Conv1 pool cases including 32x32 and
+14 full CNN cases including two 32x32 scalar/PyTorch golden
+comparisons. The baseline and streaming implementation classify
+the same vectors with identical scores; simulation transaction
+cycle counts may differ because pool computation is overlapped
+with Conv1. Neither AI-authored test, generic synthesis proxy,
+nor the resource count constitutes independent human D2, mapped
+SKY130 PPA, PA2 4-MAC comparison or VGA acceptance.
