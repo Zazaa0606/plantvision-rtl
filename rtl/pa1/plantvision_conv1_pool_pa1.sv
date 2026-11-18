@@ -3,10 +3,11 @@
  *
  * Candidate PA1 integration only: SAME Convolution3×3 at stride 1 is
  * delegated to plantvision_conv_pa1, which uses one signed INT8 MAC.
- * The internal feature buffer stores post-ReLU/Q24 activations in CHW.
- * A single synchronous feature-buffer read port subsequently computes
- * non-overlapping 2x2 max pooling, then writes pool results into a second
- * CHW buffer for later Conv2 integration.
+ * Conv1 produces post-ReLU/Q24 activations sequentially in CHW order.
+ * A streamed 2x2 MaxPool folds adjacent horizontal values, then combines
+ * their maxima across two rows using only POOL_W row-max bytes.
+ * Completed pool values are stored in CHW synchronous pool RAM for Conv2.
+ * No full-resolution feature-map buffer is instantiated.
  *
  * External memory semantics match plantvision_conv_pa1: one-cycle read
  * latency, separate activation / weight / bias request ports.
@@ -68,19 +69,19 @@ module plantvision_conv1_pool_pa1 #(
 );
     localparam integer POOL_W    = IN_W/2;
     localparam integer POOL_H    = IN_H/2;
-    localparam integer FEAT_COUNT = OUT_C * IN_H * IN_W;
     localparam integer POOL_COUNT = OUT_C * POOL_H * POOL_W;
     localparam integer X_W = (POOL_W <= 1) ? 1 : $clog2(POOL_W);
     localparam integer Y_W = (POOL_H <= 1) ? 1 : $clog2(POOL_H);
     localparam integer C_W = (OUT_C <= 1) ? 1 : $clog2(OUT_C);
-    localparam integer OUT_AW = (FEAT_COUNT <= 1) ? 1 : $clog2(FEAT_COUNT);
+    localparam integer STREAM_X_W = (IN_W <= 1) ? 1 : $clog2(IN_W);
+    localparam integer STREAM_Y_W = (IN_H <= 1) ? 1 : $clog2(IN_H);
+    localparam integer OUT_AW = (OUT_C*IN_H*IN_W <= 1) ? 1 : $clog2(OUT_C*IN_H*IN_W);
 
-    typedef enum logic [2:0] {
-        ST_IDLE      = 3'd0,
-        ST_RUN       = 3'd1,
-        ST_POOL_REQ  = 3'd2,
-        ST_POOL_ACC  = 3'd3,
-        ST_POOL_OUT  = 3'd4
+    typedef enum logic [1:0] {
+        ST_IDLE      = 2'd0,
+        ST_RUN       = 2'd1,
+        ST_POOL_REQ  = 2'd2,
+        ST_POOL_OUT  = 2'd3
     } state_t;
 
     state_t state;
@@ -92,19 +93,50 @@ module plantvision_conv1_pool_pa1 #(
     logic signed [31:0] active_multiplier;
     logic [7:0] quantized;
     logic invalid_multiplier;
-    logic [7:0] feature_mem [0:FEAT_COUNT-1];
-    logic [7:0] pooled_mem  [0:POOL_COUNT-1];
+    // Only the completed 16x16xC1 pooled feature map is retained for Conv2.
+    logic [7:0] pooled_mem [0:POOL_COUNT-1];
+    // During even input rows, hold the max of each horizontal pixel pair.
+    // During odd rows, compare against this previous-row max and write pool RAM.
+    logic [7:0] row_max [0:POOL_W-1];
+    logic [7:0] horizontal_first;
+    logic [7:0] horizontal_pair_max;
+    logic [7:0] vertical_pair_max;
+    logic [STREAM_X_W-1:0] stream_x;
+    logic [STREAM_Y_W-1:0] stream_y;
+    logic [POOL_AW-1:0] stream_pool_addr;
 
     logic [X_W-1:0] pool_x;
     logic [Y_W-1:0] pool_y;
     logic [C_W-1:0] pool_c;
-    logic [1:0] tap_idx;
-    logic [7:0] read_data;
-    logic [7:0] max_so_far;
     logic [7:0] pool_result;
-    logic [7:0] next_max;
-    logic [OUT_AW-1:0] feature_read_addr;
     logic final_pool_output;
+
+    // Verification-only CHW address/transaction contract. These counters and
+    // fatal checks are excluded entirely from Yosys synthesis by SYNTHESIS.
+    // An upstream Conv1 scheduler changing output order must fail fast,
+    // rather than silently assigning maxima to the wrong pool addresses.
+`ifndef SYNTHESIS
+    integer accepted_feature_count;
+    always @(posedge clk_50) begin
+        if (!rst_n) begin
+            accepted_feature_count <= 0;
+        end else if (state == ST_IDLE && start_i) begin
+            accepted_feature_count <= 0;
+        end else begin
+            if (state == ST_RUN && conv_out_valid && conv_out_ready) begin
+                if (conv_out_addr !== accepted_feature_count)
+                    $fatal(1, "Conv1 CHW stream address mismatch: got %0d expected %0d",
+                           conv_out_addr, accepted_feature_count);
+                accepted_feature_count <= accepted_feature_count + 1;
+            end
+            if (state == ST_RUN && conv_done && !conv_error &&
+                !invalid_multiplier &&
+                accepted_feature_count != OUT_C*IN_H*IN_W)
+                $fatal(1, "Conv1 CHW stream incomplete: %0d of %0d",
+                       accepted_feature_count, OUT_C*IN_H*IN_W);
+        end
+    end
+`endif
 
     assign conv_out_ready = (state == ST_RUN);
     assign pool_valid_o = (state == ST_POOL_OUT);
@@ -112,11 +144,11 @@ module plantvision_conv1_pool_pa1 #(
     assign pool_addr_o = (pool_c * POOL_H + pool_y) * POOL_W + pool_x;
     assign final_pool_output = (pool_c == OUT_C-1 &&
                                 pool_y == POOL_H-1 && pool_x == POOL_W-1);
-    assign feature_read_addr =
-        (pool_c * IN_H + (pool_y * 2 + tap_idx[1])) * IN_W +
-        (pool_x * 2 + tap_idx[0]);
-
-    assign next_max = (read_data > max_so_far) ? read_data : max_so_far;
+    assign horizontal_pair_max =
+        (quantized > horizontal_first) ? quantized : horizontal_first;
+    assign vertical_pair_max =
+        (horizontal_pair_max > row_max[stream_x >> 1]) ?
+            horizontal_pair_max : row_max[stream_x >> 1];
 
     plantvision_conv_pa1 #(
         .IN_W(IN_W), .IN_H(IN_H), .IN_C(IN_C), .OUT_C(OUT_C)
@@ -149,22 +181,23 @@ module plantvision_conv1_pool_pa1 #(
         .invalid_multiplier_o(invalid_multiplier)
     );
 
-    // Feature data RAM: only writes a fully accepted convolution output.
+    // Streamed CHW 2x2 maximum: the Conv1 scheduler emits each tap in
+    // (channel, row, column) order, and advances ONLY on valid & ready.
+    // The first horizontal pixel is retained; the second forms one pair.
+    // The even row writes per-column pair maxima into row_max, while the
+    // corresponding odd row completes the 2x2 maximum into pooled_mem.
+    // The row buffer is overwritten at each new channel's even row.
     always_ff @(posedge clk_50) begin
-        if (rst_n && state == ST_RUN && conv_out_valid && conv_out_ready)
-            feature_mem[conv_out_addr] <= quantized;
-    end
-
-    // One-cycle synchronous feature RAM read; no bypass assumptions.
-    always_ff @(posedge clk_50) begin
+        if (rst_n && state == ST_RUN && conv_out_valid && conv_out_ready) begin
+            if (!stream_x[0])
+                horizontal_first <= quantized;
+            else if (!stream_y[0])
+                row_max[stream_x >> 1] <= horizontal_pair_max;
+            if (stream_x[0] && stream_y[0])
+                pooled_mem[stream_pool_addr] <= vertical_pair_max;
+        end
         if (rst_n && state == ST_POOL_REQ)
-            read_data <= feature_mem[feature_read_addr];
-    end
-
-    // Pool output RAM, later read by Conv2's activation-memory interface.
-    always_ff @(posedge clk_50) begin
-        if (rst_n && state == ST_POOL_OUT && pool_ready_i)
-            pooled_mem[pool_addr_o] <= pool_result;
+            pool_result <= pooled_mem[pool_addr_o];
         if (rst_n && pool_read_req_i)
             pool_read_data_o <= $signed(pooled_mem[pool_read_addr_i]);
     end
@@ -181,9 +214,9 @@ module plantvision_conv1_pool_pa1 #(
             pool_x <= '0;
             pool_y <= '0;
             pool_c <= '0;
-            tap_idx <= 2'd0;
-            max_so_far <= 8'd0;
-            pool_result <= 8'd0;
+            stream_x <= '0;
+            stream_y <= '0;
+            stream_pool_addr <= '0;
         end else begin
             done_o <= 1'b0;
             conv_start <= 1'b0;
@@ -195,9 +228,9 @@ module plantvision_conv1_pool_pa1 #(
                         pool_x <= '0;
                         pool_y <= '0;
                         pool_c <= '0;
-                        tap_idx <= 2'd0;
-                        max_so_far <= 8'd0;
-                        pool_result <= 8'd0;
+                        stream_x <= '0;
+                        stream_y <= '0;
+                        stream_pool_addr <= '0;
                         if (multiplier_i <= 0) begin
                             // Invalid Q24: do not start the convolution.
                             error_o <= 1'b1;
@@ -212,6 +245,22 @@ module plantvision_conv1_pool_pa1 #(
                     end
                 end
                 ST_RUN: begin
+                    if (conv_out_valid && conv_out_ready) begin
+                        // Conv1 output order is OC, Y, X. stream_y wraps
+                        // at the end of each channel; every odd row/column
+                        // advances the sequential pooled-memory write index.
+                        if (stream_x[0] && stream_y[0])
+                            stream_pool_addr <= stream_pool_addr + 1'b1;
+                        if (stream_x == IN_W-1) begin
+                            stream_x <= '0;
+                            if (stream_y == IN_H-1)
+                                stream_y <= '0;
+                            else
+                                stream_y <= stream_y + 1'b1;
+                        end else begin
+                            stream_x <= stream_x + 1'b1;
+                        end
+                    end
                     if (conv_done) begin
                         if (conv_error || invalid_multiplier) begin
                             error_o <= 1'b1;
@@ -219,23 +268,11 @@ module plantvision_conv1_pool_pa1 #(
                             done_o <= 1'b1;
                             state <= ST_IDLE;
                         end else begin
-                            tap_idx <= 2'd0;
-                            max_so_far <= 8'd0;
                             state <= ST_POOL_REQ;
                         end
                     end
                 end
-                ST_POOL_REQ: state <= ST_POOL_ACC;
-                ST_POOL_ACC: begin
-                    max_so_far <= next_max;
-                    if (tap_idx == 2'd3) begin
-                        pool_result <= next_max;
-                        state <= ST_POOL_OUT;
-                    end else begin
-                        tap_idx <= tap_idx + 1'b1;
-                        state <= ST_POOL_REQ;
-                    end
-                end
+                ST_POOL_REQ: state <= ST_POOL_OUT;
                 ST_POOL_OUT: begin
                     if (pool_ready_i) begin
                         if (final_pool_output) begin
@@ -255,8 +292,6 @@ module plantvision_conv1_pool_pa1 #(
                             end else begin
                                 pool_x <= pool_x + 1'b1;
                             end
-                            tap_idx <= 2'd0;
-                            max_so_far <= 8'd0;
                             state <= ST_POOL_REQ;
                         end
                     end

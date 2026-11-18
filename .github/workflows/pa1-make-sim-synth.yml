@@ -52,7 +52,18 @@ jobs:
           assert result["sky130_area_um2"] is None
           assert result["fmax_hz"] is None
           assert result["dynamic_power_w"] is None
-          assert result["statistics"]["generic_or_mapped_cell_total"] > 0
+          stats=result["statistics"]
+          assert stats["generic_or_mapped_cell_total"] > 0
+          # Fail future synthesis if the removed Conv1 full-frame buffer is
+          # accidentally reintroduced. Compare to PR15 pre-streaming baseline.
+          old_cells, old_ff = 113001, 41430
+          new_cells = stats["generic_or_mapped_cell_total"]
+          new_ff = stats["flipflop_primitive_count"]
+          assert new_ff is not None and 0 < new_ff < 20000, (old_ff, new_ff)
+          assert new_cells < 60000, (old_cells, new_cells)
+          print("STREAMING_POOL_RESOURCE_GATE_PASS",
+                f"cells={old_cells}->{new_cells}",
+                f"ff={old_ff}->{new_ff}")
           print("GENERIC_SYNTH_REPORT_VALIDATED", p)
           PY
       - name: Upload reproducible generic Yosys evidence
