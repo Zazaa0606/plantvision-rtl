@@ -85,6 +85,9 @@ module plantvision_conv1_pool_pa2 #(
     logic [Y_W-1:0] pool_y;
     logic [C_W-1:0] pool_c;
     logic [7:0] pool_result;
+    logic [POOL_AW-1:0] replica0_read_addr;
+    logic [7:0] replica0_read_word;
+    logic replica0_read_enable;
     logic final_pool_output;
 
     // Verification-only CHW address/transaction contract. These counters and
@@ -120,6 +123,14 @@ module plantvision_conv1_pool_pa2 #(
     assign pool_addr_o = (pool_c * POOL_H + pool_y) * POOL_W + pool_x;
     assign final_pool_output = (pool_c == OUT_C-1 &&
                                 pool_y == POOL_H-1 && pool_x == POOL_W-1);
+    // Only ONE physical address/read expression for replica0. During
+    // pool replay this port serves the output stream; only after replay
+    // completion may Conv2 use it. Outputs remain separately registered
+    // so an unrequested Conv2 lane does not change during pool replay.
+    assign replica0_read_addr = (state == ST_POOL_REQ) ?
+                                 pool_addr_o : pool_read_addr_i[0 +: POOL_AW];
+    assign replica0_read_enable = (state == ST_POOL_REQ) || pool_read_req_i[0];
+    assign replica0_read_word = pooled_mem[0][replica0_read_addr];
     assign horizontal_pair_max =
         (quantized > horizontal_first) ? quantized : horizontal_first;
     assign vertical_pair_max =
@@ -173,14 +184,18 @@ module plantvision_conv1_pool_pa2 #(
                 for (integer replica = 0; replica < 4; replica = replica + 1)
                     pooled_mem[replica][stream_pool_addr] <= vertical_pair_max;
         end
-        if (rst_n && state == ST_POOL_REQ)
-            pool_result <= pooled_mem[0][pool_addr_o];
+        if (rst_n && replica0_read_enable) begin
+            if (state == ST_POOL_REQ)
+                pool_result <= replica0_read_word;
+            else
+                pool_read_data_o[0 +: 8] <= $signed(replica0_read_word);
+        end
     end
 
     // Four independent registered Conv2 reads from the completed pooled
     // feature map. This is a logical multi-read memory, NOT proof of SRAM
     // macro inference: physical banking/replication and STA remain open.
-    for (genvar lane = 0; lane < 4; lane = lane + 1) begin : pool_read_lanes
+    for (genvar lane = 1; lane < 4; lane = lane + 1) begin : pool_read_lanes
         always_ff @(posedge clk_50) begin
             if (rst_n && pool_read_req_i[lane])
                 pool_read_data_o[lane*8 +: 8] <=

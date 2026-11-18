@@ -44,3 +44,17 @@ jobs:
         run: make sim-pa2-full
       - name: Scope
         run: echo "Developer authored 32x32 synthetic CNN checks; not D2, trained accuracy, timing or mapped PA2 PPA."
+
+  pa2-full-cnn-independent-synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Icarus Verilog
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog
+      - name: Independently authored scalar full-CNN and protocol assertions
+        run: make sim-pa2-independent
+      - name: Scope
+        run: echo "Independent AI-authored synthetic RTL verification, not human acceptance or physical timing."

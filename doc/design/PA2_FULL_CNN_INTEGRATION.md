@@ -36,14 +36,18 @@ numeric conventions are inherited from PA1.
   for entire Conv1/Pool/Conv2/GAP/FC pipeline, reusing seeded PA1 synthetic
   fixture and scalar/PyTorch integer golden. Exercises 14 scenarios including
   two 32x32 end-to-end classifier runs, reset, repeat, tie, errors and overflow.
+- `python -B sw/scripts/run_pa2_full_cnn_independent.py`: a separately
+  authored synthetic full-CNN scalar oracle with explicit per-lane ROM
+  address/protocol checks and layer outputs. Runs 4x4 and 32x32, including
+  directed overflow/invalid Q24, reset, FC class/tie and 32x32 FC checks.
 - `python -m unittest discover -s sw/model -p 'test_*.py' -q` and
   `python sw/scripts/check_repo.py` provide baseline Python/repository checks.
 
 ## Open acceptance blockers
 
-1. Independent full-CNN testbench by a different author and full-system
-   same-ROM PA1/PA2 cycle comparison (the current full-CNN regression is
-   developer-authored and neither trained nor held-out accuracy evidence).
+1. Independent HUMAN signoff and physical same-ROM PA1/PA2 comparison.
+   Developer smoke and AI-authored independent scalar TB are synthetic;
+   they are neither trained nor held-out accuracy evidence.
 2. Four-read-port ROM physical replication, SRAM/macro mapping and actual
    memory cost; generic array synthesis is not a physical memory plan.
 3. Clock-constrained mapped SKY130 STA for ordered four-prefix adder path
