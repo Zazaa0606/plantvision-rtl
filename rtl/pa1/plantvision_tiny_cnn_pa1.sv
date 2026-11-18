@@ -19,14 +19,17 @@
  *
  * Signed arithmetic:
  *  each convolution shares its own 1-MAC signed INT8xINT8/INT32 controller.
- *  Conv2 outputs are post-ReLU Q24 uint7 [0,127]; GAP uses 32-bit unsigned
- *  per-channel sum and round-half-away of sum / (POOL_W*POOL_H).
+ *  Conv2 outputs are post-ReLU Q24 unsigned-nonnegative INT8 [0,127].
+ *  GAP uses a parameter-sized unsigned accumulator with room for the
+ *  half-away rounding offset, then divides by (POOL_W*POOL_H).
  *  FC uses existing signed INT8/INT32 MAC with explicit overflow abort.
  *  The reference is sw/model/int8_reference.py integer_predict().
  *
  * Candidate architecture uses serialized Conv1/Conv2/FC and separate ports
  * and memories. It is NOT VGA-ready, accepted, PPA-characterized or frozen.
- * Parameter restriction: IMG_W/IMG_H even >=2, positive C0/C1/C2.
+ * Parameter restriction: IMG_W/IMG_H even 2..128; C0/C1/C2 1..32.
+ * Unsupported shapes fail in simulation; synthesis and FPGA resource limits
+ * require independent checks even for accepted parameters.
  */
 module plantvision_tiny_cnn_pa1 #(
     parameter integer IMG_W = 32,
