@@ -1,16 +1,35 @@
-.PHONY: check sim synth demo
+# PlantVision RTL: reproducible simulation and synthesis entrypoints.
+#
+# make sim           - 4x4 AND 32x32 independent AI-authored SV testbench
+# make sim-small     - fast 4x4 synthetic subset
+# make synth         - generic Yosys PA1 stats; NOT a SKY130 PPA result
+# make synth-sky130  - requires verified SKY130_LIB typical-corner .lib
+# make demo          - remains blocked until VGA Verilator C++ harness exists.
+#
+# In Windows GNU Make, use the available python.exe; Linux/WSL uses python3.
+ifeq ($(OS),Windows_NT)
+PYTHON ?= python
+else
+PYTHON ?= python3
+endif
+
+.PHONY: check sim sim-small synth synth-sky130 demo
 
 check:
-	python3 sw/scripts/check_repo.py
+	$(PYTHON) sw/scripts/check_repo.py
 
 sim:
-	@echo "NOT IMPLEMENTED: Verilator/Icarus RTL testbench missing" >&2
-	@exit 2
+	$(PYTHON) sw/scripts/run_rtl_sim.py --case both
+
+sim-small:
+	$(PYTHON) sw/scripts/run_rtl_sim.py --case small
 
 synth:
-	@echo "NOT IMPLEMENTED: Yosys SKY130 flows missing" >&2
-	@exit 2
+	$(PYTHON) sw/scripts/run_synth.py --flow generic
+
+synth-sky130:
+	$(PYTHON) sw/scripts/run_synth.py --flow sky130
 
 demo:
-	@echo "NOT IMPLEMENTED: Verilator CNN + VGA C++ harness missing" >&2
+	@echo "NOT IMPLEMENTED: Verilator CNN + VGA C++ harness is not integrated" >&2
 	@exit 2

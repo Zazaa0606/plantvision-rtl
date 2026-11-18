@@ -603,3 +603,86 @@ PlantVision Git checkout contains uncommitted changes.
   using synthetic fixtures. This provenance work strengthens reproducibility
   but **does not** freeze D0/D1, prove trained-model generalization, satisfy
   independent HUMAN acceptance or measure VGA/PPA.
+
+## PA1 make sim and generic Yosys synthesis (2026-11-18, NOT SKY130 PPA)
+
+The repository top-level Makefile now exposes the actual RTL verification
+and generic synthesis entrypoints, to be used from the repository root:
+
+- make sim: compile/run the separately AI-authored SystemVerilog self-check
+  for both 4x4 (C0/C1/C2 2/2/3) and nominal 32x32 (3/4/8) configurations.
+  Icarus Verilog -g2012, 1-cycle registered ROM response, signed Q24,
+  Conv1/MaxPool/Conv2/GAP/FC class scores and directed reset/overflow/error
+  cases are tested. This requires no private TRAIN or TEST files.
+- make sim-small: only the fast 4x4 configuration, for quick development.
+- make synth: run Yosys generic mapped logic synthesis for nominal 32x32
+  PA1, flatten the hierarchy, count gate and FF primitives, and report
+  non-physical ltp -noff logic depth; persist the exact Yosys script,
+  complete stdout log, and JSON status in ignored build/synth.
+- make synth-sky130: explicitly requires SKY130_LIB pointing to the
+  instructor-approved typical-corner Liberty cell library (.lib). Only then
+  run dfflibmap/abc/stat -liberty. Without that specific file this
+  target intentionally FAILS and never invents an area figure.
+- make demo: still NOT IMPLEMENTED; VGA and the Verilator C++ framebuffer
+  driver remain separate future work.
+
+Tools detected on Ubuntu 24.04 WSL2 (Zazaa): Icarus 12, Yosys 0.33,
+Verilator 5.020. Windows native Icarus was also verified. The PA1 FC
+MAC port now uses an explicit signed 8-bit net for variable-indexed
+gap_data; this has the same signed numerical interpretation as the
+previous $signed(...) cast but avoids a Yosys 0.33 frontend assertion
+during read_verilog. Both independent simulations must continue to PASS.
+
+**Local generic baseline (nominal 32x32, PA1 single-MAC design):**
+- Generic Yosys synth -flatten -noabc (NOT SKY130 cell mapping).
+- Total generic cells after flatten/optimization: **113,001**.
+- Generic DFF/SDFF family primitives: **41,430**.
+- Yosys ltp -noff maximum logic depth: **71 levels**.
+- The large inferred Conv1 postprocessing/pool buffer currently turns
+  into generic flip-flops/multiplexers; macro SRAM mapping is NOT proven.
+  These are candidate logic counts and are not FPGA LUTs or silicon area.
+- SKY130 µm² area, accurate Fmax/25 MHz or 50 MHz timing, VCD-switching
+  activity and dynamic power: **NOT MEASURED**. Library/STA and equal
+  PA1-vs-PA2 stimulus remain pending. No manufacturing claim.
+- Only PA1 is present; the required **1-MAC versus 4-MAC PPA comparison**
+  cannot be stated before PA2 exists and is tested with the same workload.
+
+For grading, generic synthesis alone does NOT fulfill the instructor's
+mapped SKY130 PPA. The group must supply the identical Liberty file,
+complete the mapped flow, compare against PA2, and integrate VGA before
+declaring final design/demo acceptance. Independent human review and
+D0/D1/D2 approvals remain open.
+
+### SKY130 mapped-report integrity gate (Guardian PR #15 P2 follow-up)
+
+The previous make synth-sky130 flow could mark PASS after reading a
+positive cell count even if stat -liberty omitted the top-level
+Chip area for module line. This is now explicitly invalid.
+
+For a successful optional SKY130 mapped run, the synthesis wrapper requires:
+
+- A real readable Liberty library with a sky130 typical (tt) corner in
+  the *declared library identity*, plus an explicit standard-cell catalog.
+  The filename alone cannot override a declared fast (ff) corner.
+- SHA-256, canonical input path, byte length and declared cell catalog
+  recorded in the generated report for later human provenance review.
+  This is evidence of the file used, **not proof of instructor approval**.
+- Yosys's final cell total must be positive; the cell-type listing must
+  sum exactly to the reported total and contain **only cell names present
+  in the supplied Liberty**. Remaining generic FF/logic cells block PASS.
+- A Chip area for module record must identify the **exact normalized top
+  module name** and its area must be finite and strictly positive.
+  A module with a matching name suffix is not accepted. Missing, zero,
+  negative, NaN or infinite area is a FAILED mapped report even when
+  Yosys exited successfully.
+- On any failed validation, the wrapper exits nonzero and preserves a
+  JSON report with status FAILED and diagnostic. It does not claim area.
+  Generic make synth remains allowed to report no physical area at all.
+
+Regression tests include a Yosys-like log with a valid mapped cell
+count but no area, incomplete mappings, invalid area values, a declared
+ff corner hidden under a tt filename, and a non-top module area. This
+closes the specific **false-PASS reporting mechanism** but does not
+by itself deliver actual SKY130 mapped results, static timing analysis,
+power, PA2 4-MAC comparison or VGA integration. Those still require
+a reviewed suitable PVT library, defined constraints and implementation.
