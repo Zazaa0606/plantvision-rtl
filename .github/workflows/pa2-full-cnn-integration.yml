@@ -1,0 +1,46 @@
+name: pa2-full-cnn-integration
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  pa2-independent-conv1-pool:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Icarus Verilog
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog
+      - name: Independent synthetic Conv1 streaming MaxPool check
+        run: make sim-pa2-pool
+      - name: Scope
+        run: echo "Independent AI-authored synthetic Conv1/Pool check; not physical SRAM or human D2 acceptance."
+
+  pa2-full-cnn-developer-golden:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install Icarus Verilog
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog
+      - name: Install pinned Python references
+        run: |
+          python -m pip install numpy==2.4.4
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.12.1
+      - name: Check both 4-MAC layers with complete synthetic CNN golden
+        run: make sim-pa2-full
+      - name: Scope
+        run: echo "Developer authored 32x32 synthetic CNN checks; not D2, trained accuracy, timing or mapped PA2 PPA."

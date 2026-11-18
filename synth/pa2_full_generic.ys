@@ -1,0 +1,8 @@
+# 32x32 nominal 3->4->8 complete PA2 4-MAC TinyCNN.
+# Generic logic stats only. External ROM hardware, SRAM macros, mapped
+# SKY130 area, timing, Fmax and dynamic power are not included.
+read_verilog -sv rtl/common/plantvision_mac_s8.sv rtl/common/plantvision_relu_q24.sv rtl/pa2/plantvision_conv4_pa2.sv rtl/pa2/plantvision_conv1_pool_pa2.sv rtl/pa2/plantvision_tiny_cnn_pa2.sv
+hierarchy -check -top plantvision_tiny_cnn_pa2
+synth -flatten -top plantvision_tiny_cnn_pa2 -noabc
+stat
+ltp -noff
