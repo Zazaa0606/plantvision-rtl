@@ -5,6 +5,9 @@
 module tb_pa1_cnn_independent;
 `ifdef TRAIN_ROM
     localparam integer W=32, H=32, I=3, K=4, N=8;
+`elsif PA1_FULL_SIZE
+    // Synthetic-only full-size geometry; no private ROM data.
+    localparam integer W=32, H=32, I=3, K=4, N=8;
 `else
     localparam integer W=4, H=4, I=2, K=2, N=3;
 `endif
@@ -377,9 +380,9 @@ module tb_pa1_cnn_independent;
         normal_run(2,0);
         reset_dut(); prepare_synthetic(3); begin_run(); await_done(3000,1,0);
         $display("PASS expected Conv1 overflow abort");
-        reset_dut(); prepare_synthetic(4); begin_run(); await_done(20000,1,0);
+        reset_dut(); prepare_synthetic(4); begin_run(); await_done(1500000,1,0);
         $display("PASS expected FC overflow abort");
-        reset_dut(); prepare_synthetic(5); begin_run(); await_done(20000,1,0);
+        reset_dut(); prepare_synthetic(5); begin_run(); await_done(1500000,1,0);
         $display("PASS expected Conv2 overflow abort");
         reset_dut(); prepare_synthetic(0); m1=0; begin_run(); await_done(3,1,0);
         $display("PASS invalid Q24 abort");
@@ -396,8 +399,8 @@ module tb_pa1_cnn_independent;
         $display("PASS reset-during-Conv1 + fresh retry");
 `endif
         if(memory_reads<1) $fatal(1,"registered ROM ports never used");
-        $display("PASS independent PA1 cases=%0d checks=%0d rom_requests=%0d cycles=%0d",
-            cases,checks,memory_reads,cycles);
+        $display("PASS independent PA1 dims=%0dx%0d channels=%0d/%0d/%0d cases=%0d checks=%0d rom_requests=%0d cycles=%0d",
+            W,H,I,K,N,cases,checks,memory_reads,cycles);
         $finish;
     end
 endmodule
