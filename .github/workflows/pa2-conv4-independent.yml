@@ -1,0 +1,52 @@
+name: pa2-conv4-independent
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  independent-synthetic-conv4:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Icarus Verilog
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog make
+      - name: Independently authored four-port convolution reference and protocol test
+        run: make sim-pa2-conv4
+      - name: Scope
+        run: |
+          echo "Synthetic 4x4 Conv4 kernel only, not PA2 full CNN or human D2 acceptance."
+          echo "No private images, trained ROMs, or SKY130 area/performance claims."
+
+  generic-conv4-kernel-synthesis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Yosys
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends yosys
+      - name: Generic synthesis of isolated 4-MAC convolution engine
+        run: |
+          mkdir -p build/synth
+          yosys -T -l build/synth/pa2_conv4_generic.log -s synth/pa2_conv4_generic.ys
+          grep -q 'Number of cells:' build/synth/pa2_conv4_generic.log
+          echo "PA2_CONV4_GENERIC_ONLY_PASS: this is an isolated kernel, NOT PA1/PA2 full CNN PPA."
+      - name: Upload reproducible generic-only evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pa2-conv4-kernel-generic-yosys
+          path: |
+            build/synth/pa2_conv4_generic.log
+            synth/pa2_conv4_generic.ys
+          if-no-files-found: warn

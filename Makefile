@@ -2,6 +2,7 @@
 #
 # make sim           - 4x4 AND 32x32 independent AI-authored SV testbench
 # make sim-small     - fast 4x4 synthetic subset
+# make sim-pa2-conv4 - independently written synthetic PA2 4-lane Conv TB
 # make synth         - generic Yosys PA1 stats; NOT a SKY130 PPA result
 # make synth-sky130  - requires verified SKY130_LIB typical-corner .lib
 # make demo          - remains blocked until VGA Verilator C++ harness exists.
@@ -13,7 +14,7 @@ else
 PYTHON ?= python3
 endif
 
-.PHONY: check sim sim-small synth synth-sky130 demo
+.PHONY: check sim sim-small sim-pa2-conv4 synth synth-sky130 demo
 
 check:
 	$(PYTHON) sw/scripts/check_repo.py
@@ -23,6 +24,9 @@ sim:
 
 sim-small:
 	$(PYTHON) sw/scripts/run_rtl_sim.py --case small
+
+sim-pa2-conv4:
+	$(PYTHON) sw/scripts/run_pa2_conv4_independent.py
 
 synth:
 	$(PYTHON) sw/scripts/run_synth.py --flow generic
