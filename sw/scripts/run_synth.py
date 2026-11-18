@@ -11,8 +11,10 @@ is available only as a fast diagnostic, never a nominal PPA baseline.
 from __future__ import annotations
 
 import argparse
+import hashlib
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -104,21 +106,114 @@ def extract_summary(log: str) -> dict:
     """Read the LAST statistics section (after full flatten and mapping)."""
     match = list(re.finditer(r"^=== [^\n]+ ===\s*$", log, re.M))
     tail = log[match[-1].start():] if match else log
-    counts = dict(re.findall(r"^\s+(\$_[A-Z0-9_]+)\s+(\d+)\s*$", tail, re.M))
+    # Capture both Yosys generic primitives and mapped Liberty cell names.
+    # Only the cell-count block of the LAST stat section is authoritative.
+    stat_cells = list(re.finditer(r"Number of cells:\s*(\d+)", tail))
+    declared = int(stat_cells[-1].group(1)) if stat_cells else None
+    cell_types: dict[str, int] = {}
+    if stat_cells:
+        following = tail[stat_cells[-1].end():].splitlines()
+        found_rows = False
+        for line in following:
+            match_cell = re.fullmatch(r"\s+(\S+)\s+(\d+)\s*", line)
+            if match_cell:
+                found_rows = True
+                name = match_cell.group(1).lstrip("\\")
+                cell_types[name] = cell_types.get(name, 0) + int(match_cell.group(2))
+            elif found_rows:
+                break
+            elif line.strip():
+                break
+    counts = {name: count for name, count in cell_types.items() if name.startswith("$_")}
     flipflops = sum(
         int(count) for name, count in counts.items()
         if name.startswith(("$_DFF", "$_SDFF", "$_DFFE", "$_ADFF"))
     )
-    cells = re.findall(r"Number of cells:\s*(\d+)", tail)
-    area = re.findall(r"Chip area for module [^:]+:\s*([0-9.]+)", tail)
+    # Yosys may quote/escape module identifiers. The module's area must
+    # match this top; unrelated area lines cannot satisfy the PPA gate.
+    area_matches = re.findall(
+        r"Chip area for module\s+([^:\n]+):\s*([^\s]+)", tail
+    )
+    top_areas = [
+        value for module, value in area_matches
+        if module.strip().strip("'\\\"").endswith(TOP)
+    ]
+    try:
+        area = float(top_areas[-1]) if top_areas else None
+    except ValueError:
+        area = None
     logic_depth = re.findall(r"length=(\d+)", tail)
     return {
-        "generic_or_mapped_cell_total": int(cells[-1]) if cells else None,
+        "generic_or_mapped_cell_total": declared,
         "flipflop_primitive_count": flipflops or None,
-        "cell_breakdown": {name: int(count) for name, count in counts.items()},
-        "liberty_area_if_mapped": float(area[-1]) if area else None,
+        "cell_breakdown": cell_types,
+        "liberty_area_if_mapped": area,
         "yosys_ltp_logic_depth": int(logic_depth[-1]) if logic_depth else None,
     }
+
+
+
+
+def inspect_sky130_liberty(path: Path) -> tuple[dict, set[str]]:
+    """Fingerprint a SKY130 typical-corner Liberty before permitting mapping.
+
+    A local file is not proof of instructor approval or the foundry's PVT
+    conditions: the filename/library ID, SHA256 and cell catalog are recorded
+    so reviewers can compare against their approved reference.
+    """
+    if not path.is_file():
+        raise FileNotFoundError(f"SKY130_LIB file does not exist: {path}")
+    raw = path.read_bytes()
+    text = raw.decode("utf-8", errors="replace")
+    library = re.search(r"""\blibrary\s*\(\s*["']?([\w.-]+)["']?\s*\)""", text)
+    if not library:
+        raise ValueError("SKY130_LIB lacks a readable Liberty library identity")
+    identity = library.group(1)
+    corner_identity = f"{identity}_{path.stem}".lower()
+    if "sky130" not in identity.lower() or not re.search(
+        r"(?:^|[_-])tt(?:[_-]|$)", corner_identity
+    ):
+        raise ValueError(
+            "SKY130_LIB is not identifiable as a SKY130 typical (tt) Liberty library"
+        )
+    cells = set(re.findall(r"""\bcell\s*\(\s*["']?([\w$.-]+)["']?\s*\)""", text))
+    if not cells:
+        raise ValueError("SKY130_LIB has no parseable standard-cell definitions")
+    evidence = {
+        "path": str(path.resolve()),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "bytes": len(raw),
+        "library_name": identity,
+        "declared_cell_types": len(cells),
+        "corner_label": "tt (name/filename; approval not independently verified)",
+    }
+    return evidence, cells
+
+
+def validate_mapped_statistics(stats: dict, liberty_cells: set[str]) -> float:
+    """Fail closed if Yosys did not provide a complete mapped-cell area."""
+    total = stats["generic_or_mapped_cell_total"]
+    area = stats["liberty_area_if_mapped"]
+    if not isinstance(total, int) or total <= 0:
+        raise RuntimeError("SKY130 mapping has no valid top-level cell count")
+    if area is None or not math.isfinite(area) or area <= 0:
+        raise RuntimeError(
+            "SKY130 mapped stat did not report finite positive top-level chip area"
+        )
+    breakdown = stats["cell_breakdown"]
+    if not breakdown or sum(breakdown.values()) != total:
+        raise RuntimeError("SKY130 mapped cell breakdown is absent or incomplete")
+    unknown = {
+        name: count for name, count in breakdown.items()
+        if name.lstrip("\\") not in liberty_cells
+    }
+    if unknown:
+        examples = ", ".join(sorted(unknown)[:4])
+        raise RuntimeError(
+            "SKY130 mapped netlist retains unmapped/non-Liberty cells: "
+            f"{examples}"
+        )
+    return float(area)
 
 
 def main() -> int:
@@ -163,6 +258,8 @@ def main() -> int:
             lib_path = Path(liberty)
             if not lib_path.is_file():
                 raise FileNotFoundError(f"SKY130_LIB file does not exist: {liberty}")
+            provenance, allowed_cells = inspect_sky130_liberty(lib_path)
+            report["liberty_provenance"] = provenance
             liberty = yosys_visible_file(lib_path, command, distro)
         script = build_script(root_path, args.size, args.flow, liberty)
         script_path.write_text(script, encoding="utf-8")
@@ -180,7 +277,9 @@ def main() -> int:
             raise RuntimeError("Yosys completed but no final cell statistics found")
         report["statistics"] = stats
         if args.flow == "sky130":
-            report["sky130_area_um2"] = stats["liberty_area_if_mapped"]
+            report["sky130_area_um2"] = validate_mapped_statistics(
+                stats, allowed_cells
+            )
         report["status"] = "PASS"
         print(f"YOSYS_PASS cells={stats['generic_or_mapped_cell_total']} "
               f"ff={stats['flipflop_primitive_count']} "

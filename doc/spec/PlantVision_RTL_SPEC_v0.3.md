@@ -652,3 +652,33 @@ mapped SKY130 PPA. The group must supply the identical Liberty file,
 complete the mapped flow, compare against PA2, and integrate VGA before
 declaring final design/demo acceptance. Independent human review and
 D0/D1/D2 approvals remain open.
+
+### SKY130 mapped-report integrity gate (Guardian PR #15 P2 follow-up)
+
+The previous make synth-sky130 flow could mark PASS after reading a
+positive cell count even if stat -liberty omitted the top-level
+Chip area for module line. This is now explicitly invalid.
+
+For a successful optional SKY130 mapped run, the synthesis wrapper requires:
+
+- A real readable Liberty library with an identifiable sky130 typical
+  (tt) corner identifier and an explicit standard-cell catalog.
+- SHA-256, canonical input path, byte length and declared cell catalog
+  recorded in the generated report for later human provenance review.
+  This is evidence of the file used, **not proof of instructor approval**.
+- Yosys's final cell total must be positive; the cell-type listing must
+  sum exactly to the reported total and contain **only cell names present
+  in the supplied Liberty**. Remaining generic FF/logic cells block PASS.
+- A top-module Chip area for module value must be **finite and strictly
+  positive**. Missing, zero, negative, NaN or infinite area is a FAILED
+  mapped report, even when Yosys exited successfully.
+- On any failed validation, the wrapper exits nonzero and preserves a
+  JSON report with status FAILED and diagnostic. It does not claim area.
+  Generic make synth remains allowed to report no physical area at all.
+
+Regression tests include a Yosys-like log with a valid mapped cell
+count but no area, incomplete mappings and invalid area values. This
+closes the specific **false-PASS reporting mechanism** but does not
+by itself deliver actual SKY130 mapped results, static timing analysis,
+power, PA2 4-MAC comparison or VGA integration. Those still require
+a reviewed suitable PVT library, defined constraints and implementation.
