@@ -1,0 +1,256 @@
+/**
+ * plantvision_conv4_pa2 — four-lane SAME-padded signed INT8 convolution.
+ *
+ * First PA2 building block (not yet an integrated 4-MAC TinyCNN or VGA top).
+ * Arithmetic, CHW output, OIHW weights, overflow policy and valid/ready
+ * handshake intentionally match plantvision_conv_pa1. Four consecutive taps
+ * of ONE output are issued concurrently, then accumulated IN TAP ORDER.
+ * Sequential prefix overflow checks preserve PA1's abort-on-overflow rule;
+ * no reassociation is allowed to hide an intermediate INT32 overflow.
+ *
+ * Memory: FOUR independent registered one-cycle read ports for activations
+ * and weights, one registered bias port. Each lane has its own req/addr.
+ * Addresses and data are packed little-lane-first: lane k occupies bits
+ * [k*AW +: AW] for an address, [k*8 +: 8] for an INT8 datum.
+ * When padding lies outside the image, act_req=0 and MAC operand is zero.
+ * Trailing taps beyond 9*IN_C have both requests deasserted and do not MAC.
+ * At the edge during ST_TAP_REQ ROMs sample requests and update output data;
+ * the following ST_TAP_APPLY edge consumes that registered data.
+ * No memory-ready signal exists. A single-port ROM is NOT four read ports.
+ *
+ * This is candidate RTL only: independent PA2 numerical TB, integrated
+ * pool/Conv2/FC, same-stimulus cycle comparison and mapped PPA remain open.
+ */
+module plantvision_conv4_pa2 #(
+    parameter integer IN_W = 32,
+    parameter integer IN_H = 32,
+    parameter integer IN_C = 3,
+    parameter integer OUT_C = 4,
+    parameter integer ACT_AW = ((IN_W*IN_H*IN_C) <= 1) ? 1 : $clog2(IN_W*IN_H*IN_C),
+    parameter integer WGT_AW = ((OUT_C*IN_C*9) <= 1) ? 1 : $clog2(OUT_C*IN_C*9),
+    parameter integer BIAS_AW = (OUT_C <= 1) ? 1 : $clog2(OUT_C),
+    parameter integer OUT_AW = ((OUT_C*IN_W*IN_H) <= 1) ? 1 : $clog2(OUT_C*IN_W*IN_H)
+) (
+    input  logic clk_50,
+    input  logic rst_n,
+    input  logic start_i,
+    output logic busy_o,
+    output logic done_o,
+    output logic error_o,
+
+    output logic [3:0] act_req_o,
+    output logic [4*ACT_AW-1:0] act_addr_o,
+    input  logic signed [31:0] act_data_i,
+
+    output logic [3:0] weight_req_o,
+    output logic [4*WGT_AW-1:0] weight_addr_o,
+    input  logic signed [31:0] weight_data_i,
+
+    output logic bias_req_o,
+    output logic [BIAS_AW-1:0] bias_addr_o,
+    input  logic signed [31:0] bias_data_i,
+
+    output logic out_valid_o,
+    input  logic out_ready_i,
+    output logic [OUT_AW-1:0] out_addr_o,
+    output logic signed [31:0] out_acc_o
+);
+    localparam integer X_W = (IN_W <= 1) ? 1 : $clog2(IN_W);
+    localparam integer Y_W = (IN_H <= 1) ? 1 : $clog2(IN_H);
+    localparam integer O_W = (OUT_C <= 1) ? 1 : $clog2(OUT_C);
+    // One extra representable channel value indicates all taps are consumed.
+    localparam integer C_W = (IN_C <= 1) ? 1 : $clog2(IN_C+1);
+
+    generate
+        if (IN_W < 1 || IN_W > 128 || IN_H < 1 || IN_H > 128 ||
+            IN_C < 1 || IN_C > 32 || OUT_C < 1 || OUT_C > 32) begin : bad_shape
+            initial $fatal(1, "Unsupported PA2 convolution dimensions/channels");
+        end
+    endgenerate
+
+    typedef enum logic [2:0] {
+        ST_IDLE = 3'd0,
+        ST_BIAS_REQ = 3'd1,
+        ST_BIAS_LOAD = 3'd2,
+        ST_TAP_REQ = 3'd3,
+        ST_TAP_APPLY = 3'd4,
+        ST_TAP_CHECK = 3'd5,
+        ST_OUTPUT = 3'd6
+    } state_t;
+
+    state_t state;
+    logic [X_W-1:0] out_x;
+    logic [Y_W-1:0] out_y;
+    logic [O_W-1:0] out_c;
+    logic [C_W-1:0] tap_c;
+    logic [1:0] tap_y;
+    logic [1:0] tap_x;
+    logic [C_W-1:0] lane_c [0:4];
+    logic [1:0] lane_y [0:4];
+    logic [1:0] lane_x [0:4];
+    logic signed [31:0] acc;
+    logic [3:0] lane_active;
+    logic [3:0] lane_inside;
+    logic signed [15:0] products [0:3];
+    logic signed [32:0] prefix [0:4];
+    logic prefix_overflow;
+    logic last_group, last_output;
+
+    // Enumerate four consecutive taps using tiny radix-3 counters. Avoid
+    // expensive division/modulo on a variable 32-bit flattened tap index.
+    always_comb begin : addresses
+        integer sy;
+        integer sx;
+        act_req_o = '0;
+        act_addr_o = '0;
+        weight_req_o = '0;
+        weight_addr_o = '0;
+        lane_active = '0;
+        lane_inside = '0;
+        lane_c[0] = tap_c;
+        lane_y[0] = tap_y;
+        lane_x[0] = tap_x;
+        for (integer lane = 0; lane < 4; lane = lane + 1) begin
+            sy = $unsigned(out_y) + $unsigned(lane_y[lane]) - 1;
+            sx = $unsigned(out_x) + $unsigned(lane_x[lane]) - 1;
+            lane_c[lane+1] = lane_c[lane];
+            lane_y[lane+1] = lane_y[lane];
+            lane_x[lane+1] = lane_x[lane];
+            if (lane_c[lane] < IN_C) begin
+                lane_active[lane] = 1'b1;
+                weight_req_o[lane] = (state == ST_TAP_REQ);
+                weight_addr_o[lane*WGT_AW +: WGT_AW] =
+                    ((out_c * IN_C + lane_c[lane]) * 9 +
+                     lane_y[lane] * 3 + lane_x[lane]);
+                if (sx >= 0 && sx < IN_W && sy >= 0 && sy < IN_H) begin
+                    lane_inside[lane] = 1'b1;
+                    act_req_o[lane] = (state == ST_TAP_REQ);
+                    act_addr_o[lane*ACT_AW +: ACT_AW] =
+                        ((lane_c[lane] * IN_H + sy) * IN_W + sx);
+                end
+                if (lane_x[lane] == 2) begin
+                    lane_x[lane+1] = 2'd0;
+                    if (lane_y[lane] == 2) begin
+                        lane_y[lane+1] = 2'd0;
+                        lane_c[lane+1] = lane_c[lane] + 1'b1;
+                    end else begin
+                        lane_y[lane+1] = lane_y[lane] + 1'b1;
+                    end
+                end else begin
+                    lane_x[lane+1] = lane_x[lane] + 1'b1;
+                end
+            end
+        end
+    end
+
+    // Four separate parallel INT8 multipliers, followed by an ordered
+    // four-tap reduction. Signed 33-bit prefixes fit each bounded step.
+    always_comb begin : accumulate
+        prefix[0] = {acc[31], acc};
+        prefix_overflow = 1'b0;
+        for (integer lane = 0; lane < 4; lane = lane + 1) begin
+            if (lane_active[lane]) begin
+                products[lane] =
+                    (lane_inside[lane] ? $signed(act_data_i[lane*8 +: 8]) : 8'sd0) *
+                    $signed(weight_data_i[lane*8 +: 8]);
+            end else begin
+                products[lane] = 16'sd0;
+            end
+            prefix[lane+1] = prefix[lane] + {{17{products[lane][15]}}, products[lane]};
+            if (prefix[lane+1] > 33'sd2147483647 ||
+                prefix[lane+1] < -33'sd2147483648)
+                prefix_overflow = 1'b1;
+        end
+    end
+
+    assign bias_req_o = (state == ST_BIAS_REQ);
+    assign bias_addr_o = out_c;
+    assign out_valid_o = (state == ST_OUTPUT);
+    assign out_addr_o = (out_c * IN_H + out_y) * IN_W + out_x;
+    assign out_acc_o = acc;
+    assign last_group = (lane_c[4] == IN_C);
+    assign last_output = (out_c == OUT_C-1 && out_y == IN_H-1 && out_x == IN_W-1);
+
+    always_ff @(posedge clk_50) begin
+        if (!rst_n) begin
+            state <= ST_IDLE;
+            busy_o <= 1'b0;
+            done_o <= 1'b0;
+            error_o <= 1'b0;
+            out_x <= '0;
+            out_y <= '0;
+            out_c <= '0;
+            tap_c <= '0;
+            tap_y <= '0;
+            tap_x <= '0;
+            acc <= '0;
+        end else begin
+            done_o <= 1'b0;
+            case (state)
+                ST_IDLE: if (start_i) begin
+                    busy_o <= 1'b1;
+                    error_o <= 1'b0;
+                    out_x <= '0;
+                    out_y <= '0;
+                    out_c <= '0;
+                    tap_c <= '0;
+                    tap_y <= '0;
+                    tap_x <= '0;
+                    acc <= '0;
+                    state <= ST_BIAS_REQ;
+                end
+                ST_BIAS_REQ: state <= ST_BIAS_LOAD;
+                ST_BIAS_LOAD: begin
+                    acc <= bias_data_i;
+                    state <= ST_TAP_REQ;
+                end
+                ST_TAP_REQ: state <= ST_TAP_APPLY;
+                ST_TAP_APPLY: begin
+                    if (prefix_overflow) begin
+                        error_o <= 1'b1;
+                        done_o <= 1'b1;
+                        busy_o <= 1'b0;
+                        state <= ST_IDLE;
+                    end else begin
+                        acc <= prefix[4][31:0];
+                        state <= ST_TAP_CHECK;
+                    end
+                end
+                ST_TAP_CHECK: begin
+                    if (last_group) begin
+                        state <= ST_OUTPUT;
+                    end else begin
+                        tap_c <= lane_c[4];
+                        tap_y <= lane_y[4];
+                        tap_x <= lane_x[4];
+                        state <= ST_TAP_REQ;
+                    end
+                end
+                ST_OUTPUT: if (out_ready_i) begin
+                    if (last_output) begin
+                        busy_o <= 1'b0;
+                        done_o <= 1'b1;
+                        state <= ST_IDLE;
+                    end else begin
+                        if (out_x == IN_W-1) begin
+                            out_x <= '0;
+                            if (out_y == IN_H-1) begin
+                                out_y <= '0;
+                                out_c <= out_c + 1'b1;
+                            end else begin
+                                out_y <= out_y + 1'b1;
+                            end
+                        end else begin
+                            out_x <= out_x + 1'b1;
+                        end
+                        tap_c <= '0;
+                        tap_y <= '0;
+                        tap_x <= '0;
+                        state <= ST_BIAS_REQ;
+                    end
+                end
+                default: state <= ST_IDLE;
+            endcase
+        end
+    end
+endmodule

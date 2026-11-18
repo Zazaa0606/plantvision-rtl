@@ -1,0 +1,8 @@
+# PA2 4-lane CONV KERNEL ONLY, nominal default 32x32 3->4.
+# Generic primitive counts are NOT comparable with full PA1 CNN totals.
+# No mapping, SRAM characterization, area, Fmax, or power claims.
+read_verilog -sv rtl/pa2/plantvision_conv4_pa2.sv
+hierarchy -check -top plantvision_conv4_pa2
+synth -flatten -top plantvision_conv4_pa2 -noabc
+stat
+ltp -noff
