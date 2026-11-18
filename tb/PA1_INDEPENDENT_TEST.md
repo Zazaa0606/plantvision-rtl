@@ -55,3 +55,17 @@ The test checks functional behavior only at this candidate PA1 contract.
 It does not establish accuracy, PPA, VGA timing, PA2 equivalence, or final
 team acceptance. The independent replay complements, but does not replace,
 separate human review and reproducible integration testing.
+
+### Full-size synthetic 32x32 regression (not TRAIN data)
+
+The independently authored bench now supports a second synthetic shape with
+`-DPA1_FULL_SIZE` (32x32, C0=3, C1=4, C2=8). The new GitHub workflow
+compiles and executes both the 4x4 and 32x32 modes with the same independently
+computed SAME convolution / Q24 / MaxPool / GAP / signed FC golden, including
+explicit Q24 invalid input, reset, repeated START, tie and each overflow.
+
+Locally verified Icarus full-size result: 9 scenarios, 28,754 checks,
+1,703,297 registered ROM reads, 3,256,597 simulation cycles. This is synthetic
+unit verification only, not actual hardware PPA or independent human
+acceptance. The private TRAIN-derived ROM replay remains separate and requires
+manual authorized provenance/hash verification; no real ROMs are put in CI.
