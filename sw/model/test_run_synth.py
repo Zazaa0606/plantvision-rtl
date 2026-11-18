@@ -157,5 +157,30 @@ Longest topological path in module plantvision_tiny_cnn_pa1:
                     with self.assertRaises(ValueError):
                         inspect_sky130_liberty(lib)
 
+
+    def test_filename_cannot_disguise_fast_corner_as_typical(self) -> None:
+        """Guardian P2: declared ff library in a tt-named file must FAIL."""
+        lib_name = "sky130_fd_sc_hd__tt_025C_1v80.lib"
+        declared_ff = """library(sky130_fd_sc_hd__ff_100C_1v95) {
+          cell(sky130_fd_sc_hd__and2_1) { area: 3.2; }
+        }"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / lib_name
+            path.write_text(declared_ff, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "typical"):
+                inspect_sky130_liberty(path)
+
+    def test_mapped_area_must_belong_to_exact_top_module(self) -> None:
+        """Guardian P3: a module merely ending in TOP is not the CNN top."""
+        raw = """=== plantvision_tiny_cnn_pa1 ===
+   Number of cells:                   2
+     sky130_fd_sc_hd__nand2_1         2
+   Chip area for module \\wrapper_plantvision_tiny_cnn_pa1: 12.5
+"""
+        stats = extract_summary(raw)
+        self.assertIsNone(stats["liberty_area_if_mapped"])
+        with self.assertRaisesRegex(RuntimeError, "positive top-level chip area"):
+            validate_mapped_statistics(stats, {"sky130_fd_sc_hd__nand2_1"})
+
 if __name__ == "__main__":
     unittest.main()

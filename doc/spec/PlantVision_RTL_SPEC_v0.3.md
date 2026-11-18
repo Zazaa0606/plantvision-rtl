@@ -661,23 +661,27 @@ Chip area for module line. This is now explicitly invalid.
 
 For a successful optional SKY130 mapped run, the synthesis wrapper requires:
 
-- A real readable Liberty library with an identifiable sky130 typical
-  (tt) corner identifier and an explicit standard-cell catalog.
+- A real readable Liberty library with a sky130 typical (tt) corner in
+  the *declared library identity*, plus an explicit standard-cell catalog.
+  The filename alone cannot override a declared fast (ff) corner.
 - SHA-256, canonical input path, byte length and declared cell catalog
   recorded in the generated report for later human provenance review.
   This is evidence of the file used, **not proof of instructor approval**.
 - Yosys's final cell total must be positive; the cell-type listing must
   sum exactly to the reported total and contain **only cell names present
   in the supplied Liberty**. Remaining generic FF/logic cells block PASS.
-- A top-module Chip area for module value must be **finite and strictly
-  positive**. Missing, zero, negative, NaN or infinite area is a FAILED
-  mapped report, even when Yosys exited successfully.
+- A Chip area for module record must identify the **exact normalized top
+  module name** and its area must be finite and strictly positive.
+  A module with a matching name suffix is not accepted. Missing, zero,
+  negative, NaN or infinite area is a FAILED mapped report even when
+  Yosys exited successfully.
 - On any failed validation, the wrapper exits nonzero and preserves a
   JSON report with status FAILED and diagnostic. It does not claim area.
   Generic make synth remains allowed to report no physical area at all.
 
 Regression tests include a Yosys-like log with a valid mapped cell
-count but no area, incomplete mappings and invalid area values. This
+count but no area, incomplete mappings, invalid area values, a declared
+ff corner hidden under a tt filename, and a non-top module area. This
 closes the specific **false-PASS reporting mechanism** but does not
 by itself deliver actual SKY130 mapped results, static timing analysis,
 power, PA2 4-MAC comparison or VGA integration. Those still require

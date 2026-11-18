@@ -136,7 +136,7 @@ def extract_summary(log: str) -> dict:
     )
     top_areas = [
         value for module, value in area_matches
-        if module.strip().strip("'\\\"").endswith(TOP)
+        if module.strip().strip("'\\\"").lstrip("\\") == TOP
     ]
     try:
         area = float(top_areas[-1]) if top_areas else None
@@ -169,7 +169,7 @@ def inspect_sky130_liberty(path: Path) -> tuple[dict, set[str]]:
     if not library:
         raise ValueError("SKY130_LIB lacks a readable Liberty library identity")
     identity = library.group(1)
-    corner_identity = f"{identity}_{path.stem}".lower()
+    corner_identity = identity.lower()
     if "sky130" not in identity.lower() or not re.search(
         r"(?:^|[_-])tt(?:[_-]|$)", corner_identity
     ):
@@ -185,7 +185,7 @@ def inspect_sky130_liberty(path: Path) -> tuple[dict, set[str]]:
         "bytes": len(raw),
         "library_name": identity,
         "declared_cell_types": len(cells),
-        "corner_label": "tt (name/filename; approval not independently verified)",
+        "corner_label": "tt (Liberty-declared identity; approval not independently verified)",
     }
     return evidence, cells
 
