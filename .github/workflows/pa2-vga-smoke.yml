@@ -1,0 +1,51 @@
+name: pa2-vga-smoke
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  vga-raster-and-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Icarus Verilog
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog
+      - name: Check VGA 640x480 timing and CNN/VGA wrapper elaboration
+        run: make sim-vga
+      - name: Scope
+        run: echo "Developer VGA raster smoke only; no LCD electrical signoff, synchronous framebuffer or independent D2."
+
+  vga-verilator-pin-capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install Verilator and compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends verilator build-essential
+      - name: Build VGA pin capture harness and synthetic PPM input
+        run: |
+          mkdir -p build
+          python -c "from pathlib import Path; Path('build/test32.ppm').write_bytes(b'P6\n32 32\n255\n'+bytes(c for y in range(32) for x in range(32) for c in (x*8,y*8,128)))"
+          verilator -Wno-fatal --cc --exe --build --top-module plantvision_vga_640x480 -Mdir build/vga_obj rtl/common/plantvision_vga_640x480.sv "$PWD/sw/harness/vga_capture.cpp"
+          ./build/vga_obj/Vplantvision_vga_640x480 build/test32.ppm build/frame640.ppm healthy
+          python -c "from pathlib import Path; p=Path('build/frame640.ppm'); assert p.read_bytes().startswith(b'P6\n640 480\n255\n') and p.stat().st_size==15+640*480*3"
+      - name: Upload actual RTL VGA frame
+        uses: actions/upload-artifact@v4
+        with:
+          name: pa2-vga-rtl-frame-synthetic
+          path: build/frame640.ppm
+          if-no-files-found: error
