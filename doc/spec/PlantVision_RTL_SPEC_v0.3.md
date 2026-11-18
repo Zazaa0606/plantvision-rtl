@@ -566,3 +566,40 @@ python sw/scripts/pa1_train_rom_replay.py --research-root <NongLam-root> --outpu
   **not independent verification**. A separate reviewer must author and
   run a testbench from the signed ROM/manifest contract without copying
   the generator, and review D0/D1 before considering D2 acceptance.
+
+## D2 provenance and failed-ROM replay follow-up (2026-11-18, Draft)
+
+Guardian PR #13 review identified missing source-provenance and replay-failure
+traceability. The TRAIN-only pilot exporter now records an atomic status
+manifest **before** it starts training/ROM generation and updates this file
+at each stage. It refuses to advertise a reproducible PASS when the
+PlantVision Git checkout contains uncommitted changes.
+
+- The provisional manifest uses schema version 2. It fingerprints the four
+  read-only Data Gate inputs from the existing gate report:
+  dataset_manifest.csv, shared_classes.csv,
+  train_side_exclusion_review_manifest.csv and
+  leaf_grouping/leaf-map.json.
+- It also stores deterministic SHA-256 digests of selected TRAIN sample IDs,
+  separately selected internal validation IDs and the TRAIN leaf-group IDs.
+  To detect unchanged filenames with modified contents, it hashes the bytes
+  of the actual **selected TRAIN images only** into an aggregate digest.
+  The internal validation images and all official TEST images remain unread.
+  No file paths or image bytes are copied into the manifest.
+- Source/tool evidence includes Git revision, clean-worktree flag, current
+  exporter SHA, individual code dependency hashes, Python/NumPy/PyTorch
+  versions, Icarus version and runtime/platform details. The replay reruns
+  Data Gate selection and hashes selected TRAIN contents after completing
+  Icarus; any drift prevents a PASS.
+- An atomic manifest status is written as IN_PROGRESS before any data
+  selection and updated after Data Gate selection and ROM export. A failed
+  training, export, Icarus compile, score check or input-drift validation
+  writes FAILED with the failing stage, error type and hashes of any ROM
+  files already present. The exception still propagates and the CLI exits
+  nonzero; a failed run cannot be counted as PASS. Private partial ROMs
+  remain only in the dedicated local output folder for audit and are not
+  committed or automatically retried/overwritten.
+- The CI suite tests selection/content drift and failure-status logic
+  using synthetic fixtures. This provenance work strengthens reproducibility
+  but **does not** freeze D0/D1, prove trained-model generalization, satisfy
+  independent HUMAN acceptance or measure VGA/PPA.
