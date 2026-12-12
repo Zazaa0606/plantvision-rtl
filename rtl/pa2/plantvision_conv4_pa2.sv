@@ -1,5 +1,5 @@
 /**
- * plantvision_conv4_pa2 — four-lane SAME-padded signed INT8 convolution.
+ * plantvision_conv4_pa2 â€” four-lane SAME-padded signed INT8 convolution.
  *
  * First PA2 building block (not yet an integrated 4-MAC TinyCNN or VGA top).
  * Arithmetic, CHW output, OIHW weights, overflow policy and valid/ready
@@ -29,7 +29,9 @@ module plantvision_conv4_pa2 #(
     parameter integer ACT_AW = ((IN_W*IN_H*IN_C) <= 1) ? 1 : $clog2(IN_W*IN_H*IN_C),
     parameter integer WGT_AW = ((OUT_C*IN_C*9) <= 1) ? 1 : $clog2(OUT_C*IN_C*9),
     parameter integer BIAS_AW = (OUT_C <= 1) ? 1 : $clog2(OUT_C),
-    parameter integer OUT_AW = ((OUT_C*IN_W*IN_H) <= 1) ? 1 : $clog2(OUT_C*IN_W*IN_H)
+    parameter integer OUT_AW = ((OUT_C*IN_W*IN_H) <= 1) ? 1 : $clog2(OUT_C*IN_W*IN_H),
+    parameter integer DUAL_LAYER = 0,
+    parameter integer W2 = IN_W, H2 = IN_H, IC2 = IN_C, OC2 = OUT_C
 ) (
     input  logic clk_50,
     input  logic rst_n,
@@ -53,17 +55,30 @@ module plantvision_conv4_pa2 #(
     output logic out_valid_o,
     input  logic out_ready_i,
     output logic [OUT_AW-1:0] out_addr_o,
-    output logic signed [31:0] out_acc_o
+    output logic signed [31:0] out_acc_o,
+    // Stable during a job. Standalone legacy instances ignore this input.
+    input logic layer2_i
 );
-    localparam integer X_W = (IN_W <= 1) ? 1 : $clog2(IN_W);
-    localparam integer Y_W = (IN_H <= 1) ? 1 : $clog2(IN_H);
-    localparam integer O_W = (OUT_C <= 1) ? 1 : $clog2(OUT_C);
+    localparam integer MAX_W = IN_W > W2 ? IN_W : W2;
+    localparam integer MAX_H = IN_H > H2 ? IN_H : H2;
+    localparam integer MAX_OC = OUT_C > OC2 ? OUT_C : OC2;
+    localparam integer MAX_IC = IN_C > IC2 ? IN_C : IC2;
+    localparam integer X_W = (MAX_W <= 1) ? 1 : $clog2(MAX_W);
+    localparam integer Y_W = (MAX_H <= 1) ? 1 : $clog2(MAX_H);
+    localparam integer O_W = (MAX_OC <= 1) ? 1 : $clog2(MAX_OC);
+    wire second = DUAL_LAYER != 0 && layer2_i;
+    wire [7:0] active_w = second ? W2 : IN_W;
+    wire [7:0] active_h = second ? H2 : IN_H;
+    wire [5:0] active_ic = second ? IC2 : IN_C;
+    wire [5:0] active_oc = second ? OC2 : OUT_C;
     // One extra representable channel value indicates all taps are consumed.
-    localparam integer C_W = (IN_C <= 1) ? 1 : $clog2(IN_C+1);
+    localparam integer C_W = (MAX_IC <= 1) ? 1 : $clog2(MAX_IC+1);
 
     generate
         if (IN_W < 1 || IN_W > 128 || IN_H < 1 || IN_H > 128 ||
-            IN_C < 1 || IN_C > 32 || OUT_C < 1 || OUT_C > 32) begin : bad_shape
+            IN_C < 1 || IN_C > 32 || OUT_C < 1 || OUT_C > 32 ||
+            (DUAL_LAYER != 0 && (W2 < 1 || W2 > 128 || H2 < 1 || H2 > 128 ||
+             IC2 < 1 || IC2 > 32 || OC2 < 1 || OC2 > 32))) begin : bad_shape
             initial $fatal(1, "Unsupported PA2 convolution dimensions/channels");
         end
     endgenerate
@@ -116,17 +131,18 @@ module plantvision_conv4_pa2 #(
             lane_c[lane+1] = lane_c[lane];
             lane_y[lane+1] = lane_y[lane];
             lane_x[lane+1] = lane_x[lane];
-            if (lane_c[lane] < IN_C) begin
+            if (lane_c[lane] < active_ic) begin
                 lane_active[lane] = 1'b1;
                 weight_req_o[lane] = (state == ST_TAP_REQ);
                 weight_addr_o[lane*WGT_AW +: WGT_AW] =
-                    ((out_c * IN_C + lane_c[lane]) * 9 +
-                     lane_y[lane] * 3 + lane_x[lane]);
-                if (sx >= 0 && sx < IN_W && sy >= 0 && sy < IN_H) begin
+                    (second ? out_c * IC2 : out_c * IN_C) * 9 +
+                    lane_c[lane] * 9 + lane_y[lane] * 3 + lane_x[lane];
+                if (sx >= 0 && sx < active_w && sy >= 0 && sy < active_h) begin
                     lane_inside[lane] = 1'b1;
                     act_req_o[lane] = (state == ST_TAP_REQ);
                     act_addr_o[lane*ACT_AW +: ACT_AW] =
-                        ((lane_c[lane] * IN_H + sy) * IN_W + sx);
+                        (second ? (lane_c[lane] * H2 + sy) * W2 :
+                                  (lane_c[lane] * IN_H + sy) * IN_W) + sx;
                 end
                 if (lane_x[lane] == 2) begin
                     lane_x[lane+1] = 2'd0;
@@ -166,10 +182,10 @@ module plantvision_conv4_pa2 #(
     assign bias_req_o = (state == ST_BIAS_REQ);
     assign bias_addr_o = out_c;
     assign out_valid_o = (state == ST_OUTPUT);
-    assign out_addr_o = (out_c * IN_H + out_y) * IN_W + out_x;
+    assign out_addr_o = (second ? (out_c * H2 + out_y) * W2 : (out_c * IN_H + out_y) * IN_W) + out_x;
     assign out_acc_o = acc;
-    assign last_group = (lane_c[4] == IN_C);
-    assign last_output = (out_c == OUT_C-1 && out_y == IN_H-1 && out_x == IN_W-1);
+    assign last_group = (lane_c[4] == active_ic);
+    assign last_output = (out_c == active_oc-1 && out_y == active_h-1 && out_x == active_w-1);
 
     always_ff @(posedge clk_50) begin
         if (!rst_n) begin
@@ -232,9 +248,9 @@ module plantvision_conv4_pa2 #(
                         done_o <= 1'b1;
                         state <= ST_IDLE;
                     end else begin
-                        if (out_x == IN_W-1) begin
+                        if (out_x == active_w-1) begin
                             out_x <= '0;
-                            if (out_y == IN_H-1) begin
+                            if (out_y == active_h-1) begin
                                 out_y <= '0;
                                 out_c <= out_c + 1'b1;
                             end else begin

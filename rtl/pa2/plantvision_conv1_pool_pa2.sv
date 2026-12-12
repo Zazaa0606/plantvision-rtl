@@ -11,7 +11,8 @@ module plantvision_conv1_pool_pa2 #(
                                  $clog2(OUT_C*(IN_H/2)*(IN_W/2)),
     // Default standalone port contract remains arbitrary four reads.
     // Banked mode is internal to the consecutive-tap CNN scheduler.
-    parameter integer BANKED_POOL = 0
+    parameter integer BANKED_POOL = 0,
+    parameter integer EXTERNAL_CONV = 0
 ) (
     input  logic                       clk_50,
     input  logic                       rst_n,
@@ -41,7 +42,15 @@ module plantvision_conv1_pool_pa2 #(
 
     input  logic [3:0]                 pool_read_req_i,
     input  logic [4*POOL_AW-1:0]       pool_read_addr_i,
-    output logic signed [31:0]        pool_read_data_o
+    output logic signed [31:0]        pool_read_data_o,
+    // Optional shared engine: pool FSM still controls start and replay.
+    output wire ext_start_o,
+    output wire ext_ready_o,
+    input logic ext_busy_i, ext_done_i, ext_error_i, ext_valid_i,
+    input logic [((OUT_C*IN_H*IN_W<=1)?1:$clog2(OUT_C*IN_H*IN_W))-1:0] ext_addr_i,
+    input logic signed [31:0] ext_acc_i,
+    input logic [7:0] ext_quantized_i,
+    input logic ext_invalid_i
 );
     localparam integer POOL_W    = IN_W/2;
     localparam integer POOL_H    = IN_H/2;
@@ -124,36 +133,58 @@ module plantvision_conv1_pool_pa2 #(
         (horizontal_pair_max > row_max[stream_x >> 1]) ?
             horizontal_pair_max : row_max[stream_x >> 1];
 
-    plantvision_conv4_pa2 #(
-        .IN_W(IN_W), .IN_H(IN_H), .IN_C(IN_C), .OUT_C(OUT_C)
-    ) conv (
-        .clk_50(clk_50),
-        .rst_n(rst_n),
-        .start_i(conv_start),
-        .busy_o(conv_busy),
-        .done_o(conv_done),
-        .error_o(conv_error),
-        .act_req_o(act_req_o),
-        .act_addr_o(act_addr_o),
-        .act_data_i(act_data_i),
-        .weight_req_o(weight_req_o),
-        .weight_addr_o(weight_addr_o),
-        .weight_data_i(weight_data_i),
-        .bias_req_o(bias_req_o),
-        .bias_addr_o(bias_addr_o),
-        .bias_data_i(bias_data_i),
-        .out_valid_o(conv_out_valid),
-        .out_ready_i(conv_out_ready),
-        .out_addr_o(conv_out_addr),
-        .out_acc_o(conv_out_acc)
-    );
+    assign ext_start_o = conv_start;
+    assign ext_ready_o = conv_out_ready;
+    generate
+        if (EXTERNAL_CONV != 0) begin : external_conv
+            assign conv_busy = ext_busy_i;
+            assign conv_done = ext_done_i;
+            assign conv_error = ext_error_i;
+            assign conv_out_valid = ext_valid_i;
+            assign conv_out_addr = ext_addr_i;
+            assign conv_out_acc = ext_acc_i;
+            assign quantized = ext_quantized_i;
+            assign invalid_multiplier = ext_invalid_i;
+            assign act_req_o = '0;
+            assign act_addr_o = '0;
+            assign weight_req_o = '0;
+            assign weight_addr_o = '0;
+            assign bias_req_o = 1'b0;
+            assign bias_addr_o = '0;
+        end else begin : local_conv
+        plantvision_conv4_pa2 #(
+            .IN_W(IN_W), .IN_H(IN_H), .IN_C(IN_C), .OUT_C(OUT_C)
+        ) conv (
+            .clk_50(clk_50),
+            .rst_n(rst_n),
+            .start_i(conv_start),
+            .busy_o(conv_busy),
+            .done_o(conv_done),
+            .error_o(conv_error),
+            .act_req_o(act_req_o),
+            .act_addr_o(act_addr_o),
+            .act_data_i(act_data_i),
+            .weight_req_o(weight_req_o),
+            .weight_addr_o(weight_addr_o),
+            .weight_data_i(weight_data_i),
+            .bias_req_o(bias_req_o),
+            .bias_addr_o(bias_addr_o),
+            .bias_data_i(bias_data_i),
+            .out_valid_o(conv_out_valid),
+            .out_ready_i(conv_out_ready),
+            .out_addr_o(conv_out_addr),
+            .out_acc_o(conv_out_acc)
+        );
 
-    plantvision_relu_q24 relu_q24 (
-        .acc_i(conv_out_acc),
-        .multiplier_i(active_multiplier),
-        .q_o(quantized),
-        .invalid_multiplier_o(invalid_multiplier)
-    );
+        plantvision_relu_q24 relu_q24 (
+            .acc_i(conv_out_acc),
+            .multiplier_i(active_multiplier),
+            .q_o(quantized),
+            .invalid_multiplier_o(invalid_multiplier)
+        );
+
+        end
+    endgenerate
 
     // Streamed CHW 2x2 maximum: the Conv1 scheduler emits each tap in
     // (channel, row, column) order, and advances ONLY on valid & ready.
