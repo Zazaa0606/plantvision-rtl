@@ -107,6 +107,9 @@ module plantvision_conv4_pa2 #(
     logic signed [31:0] acc;
     logic [3:0] lane_active;
     logic [3:0] lane_inside;
+    // These flags describe the same registered ROM response as the data.
+    // Capture while issuing requests, not in the arithmetic cycle.
+    logic [3:0] active_q, inside_q;
     logic signed [15:0] products [0:3];
     logic signed [32:0] prefix [0:4];
     logic prefix_overflow;
@@ -169,9 +172,9 @@ module plantvision_conv4_pa2 #(
     logic signed [17:0] partial [0:3];
     always_comb begin : accumulate
         for (integer lane = 0; lane < 4; lane = lane + 1) begin
-            if (lane_active[lane])
+            if (active_q[lane])
                 products[lane] =
-                    (lane_inside[lane] ? $signed(act_data_i[lane*8 +: 8]) : 8'sd0) *
+                    (inside_q[lane] ? $signed(act_data_i[lane*8 +: 8]) : 8'sd0) *
                     $signed(weight_data_i[lane*8 +: 8]);
             else
                 products[lane] = 16'sd0;
@@ -217,6 +220,8 @@ module plantvision_conv4_pa2 #(
             tap_y <= '0;
             tap_x <= '0;
             acc <= '0;
+            active_q <= '0;
+            inside_q <= '0;
         end else begin
             done_o <= 1'b0;
             case (state)
@@ -237,7 +242,11 @@ module plantvision_conv4_pa2 #(
                     acc <= bias_data_i;
                     state <= ST_TAP_REQ;
                 end
-                ST_TAP_REQ: state <= ST_TAP_APPLY;
+                ST_TAP_REQ: begin
+                    active_q <= lane_active;
+                    inside_q <= lane_inside;
+                    state <= ST_TAP_APPLY;
+                end
                 ST_TAP_APPLY: begin
                     if (prefix_overflow) begin
                         error_o <= 1'b1;

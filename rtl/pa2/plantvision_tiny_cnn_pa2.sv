@@ -147,7 +147,11 @@ module plantvision_tiny_cnn_pa2 #(
     localparam integer SH_BAW = C1_B_AW > C2_B_AW ? C1_B_AW : C2_B_AW;
     localparam integer C1_O_AW = IMG_W*IMG_H*C1<=1 ? 1 : $clog2(IMG_W*IMG_H*C1);
     localparam integer SH_OAW = C1_O_AW > C2_O_AW ? C1_O_AW : C2_O_AW;
-    wire second_layer = state == ST_CONV2;
+    // Registered routing phase. It is updated only on successful job
+    // start/layer handoff, remains stable while ROM responses are consumed,
+    // and need not be decoded from the main FSM on the MAC datapath.
+    // During FC/idle the engine issues no requests.
+    logic second_layer;
     wire engine_start1, engine_ready1;
     wire engine_busy, engine_done, engine_error, engine_valid;
     wire [SH_OAW-1:0] engine_addr;
@@ -243,6 +247,7 @@ module plantvision_tiny_cnn_pa2 #(
     always_ff @(posedge clk_50) begin
         if (!rst_n) begin
             state <= ST_IDLE;
+            second_layer <= 1'b0;
             busy_o <= 1'b0;
             done_o <= 1'b0;
             error_o <= 1'b0;
@@ -280,6 +285,7 @@ module plantvision_tiny_cnn_pa2 #(
                             error_o <= 1'b1;
                             done_o <= 1'b1;
                         end else begin
+                            second_layer <= 1'b0;
                             active_multiplier_reg <= conv1_q24_i;
                             c2_multiplier_reg <= conv2_q24_i;
                             busy_o <= 1'b1;
@@ -299,6 +305,7 @@ module plantvision_tiny_cnn_pa2 #(
                         end else begin
                             // Conv1 replay is finished and Conv2 start is
                             // sampled on the next edge; no additional wait.
+                            second_layer <= 1'b1;
                             active_multiplier_reg <= c2_multiplier_reg;
                             conv2_start <= 1'b1;
                             state <= ST_CONV2;
