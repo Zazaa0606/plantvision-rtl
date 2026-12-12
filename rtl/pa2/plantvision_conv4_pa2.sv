@@ -160,22 +160,38 @@ module plantvision_conv4_pa2 #(
         end
     end
 
-    // Four separate parallel INT8 multipliers, followed by an ordered
-    // four-tap reduction. Signed 33-bit prefixes fit each bounded step.
+    // Four signed INT8 products and narrow exact partial sums.
+    // The maximum four-product magnitude fits signed 18 bits. Calculate
+    // each ordered prefix against the SAME original accumulator in parallel
+    // (not four serial 33-bit additions). Every prefix is still checked:
+    // an intermediate overflow cancelled by a later tap must abort.
+    logic signed [16:0] pair01, pair23;
+    logic signed [17:0] partial [0:3];
     always_comb begin : accumulate
-        prefix[0] = {acc[31], acc};
-        prefix_overflow = 1'b0;
         for (integer lane = 0; lane < 4; lane = lane + 1) begin
-            if (lane_active[lane]) begin
+            if (lane_active[lane])
                 products[lane] =
                     (lane_inside[lane] ? $signed(act_data_i[lane*8 +: 8]) : 8'sd0) *
                     $signed(weight_data_i[lane*8 +: 8]);
-            end else begin
+            else
                 products[lane] = 16'sd0;
-            end
-            prefix[lane+1] = prefix[lane] + {{17{products[lane][15]}}, products[lane]};
-            if (prefix[lane+1] > 33'sd2147483647 ||
-                prefix[lane+1] < -33'sd2147483648)
+        end
+        pair01 = $signed({products[0][15], products[0]}) +
+                 $signed({products[1][15], products[1]});
+        pair23 = $signed({products[2][15], products[2]}) +
+                 $signed({products[3][15], products[3]});
+        partial[0] = {{2{products[0][15]}}, products[0]};
+        partial[1] = {{1{pair01[16]}}, pair01};
+        partial[2] = $signed({pair01[16], pair01}) +
+                     $signed({{2{products[2][15]}}, products[2]});
+        partial[3] = $signed({pair01[16], pair01}) +
+                     $signed({pair23[16], pair23});
+        prefix[0] = {acc[31], acc};
+        prefix_overflow = 1'b0;
+        for (integer lane = 0; lane < 4; lane = lane + 1) begin
+            prefix[lane+1] = $signed({acc[31], acc}) +
+                             $signed({{15{partial[lane][17]}}, partial[lane]});
+            if (prefix[lane+1][32] != prefix[lane+1][31])
                 prefix_overflow = 1'b1;
         end
     end
