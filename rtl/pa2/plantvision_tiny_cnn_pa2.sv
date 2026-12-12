@@ -1,4 +1,4 @@
-/* PA2 full two-class TinyCNN candidate: Conv1 4-MAC, streaming MaxPool with four replicated pool memories, Conv2 4-MAC, GAP, FC/Argmax. Four synchronous external image/weight ports per convolution; generic logic only. No physical RAM or mapped STA acceptance. */
+/* Experimental PA2 banked-pool variant: Conv1/Conv2 four lanes, streaming MaxPool, GAP and FC/Argmax. BANKED_POOL=0 restores replicated storage; 1 enables schedule-constrained banking. No physical RAM or mapped STA acceptance. */
 module plantvision_tiny_cnn_pa2 #(
     parameter integer IMG_W = 32,
     parameter integer IMG_H = 32,
@@ -10,7 +10,9 @@ module plantvision_tiny_cnn_pa2 #(
     parameter integer C1_B_AW = (C1 < 2) ? 1 : $clog2(C1),
     parameter integer C2_W_AW = (C2*C1*9 < 2) ? 1 : $clog2(C2*C1*9),
     parameter integer C2_B_AW = (C2 < 2) ? 1 : $clog2(C2),
-    parameter integer FC_W_AW = (2*C2 < 2) ? 1 : $clog2(2*C2)
+    parameter integer FC_W_AW = (2*C2 < 2) ? 1 : $clog2(2*C2),
+    // Experimental branch only; 0 restores legacy replicated storage.
+    parameter integer BANKED_POOL = 1
 ) (
     input  logic clk_50,
     input  logic rst_n,
@@ -136,7 +138,7 @@ module plantvision_tiny_cnn_pa2 #(
     assign gap_rounded = gap_sum_next + GAP_ROUND_HALF;
 
     plantvision_conv1_pool_pa2 #(
-        .IN_W(IMG_W), .IN_H(IMG_H), .IN_C(C0), .OUT_C(C1)
+        .IN_W(IMG_W), .IN_H(IMG_H), .IN_C(C0), .OUT_C(C1), .BANKED_POOL(BANKED_POOL)
     ) conv1_and_pool (
         .clk_50(clk_50), .rst_n(rst_n), .start_i(conv1_start),
         .multiplier_i(c1_multiplier_reg),
