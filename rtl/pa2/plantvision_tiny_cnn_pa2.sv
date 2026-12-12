@@ -107,7 +107,9 @@ module plantvision_tiny_cnn_pa2 #(
     logic signed [31:0] c2_out_acc;
     logic [7:0] c2_q;
     logic c2_invalid;
-    logic signed [31:0] c1_multiplier_reg;
+    // Select the Q24 scale at the layer transition, not in the
+    // combinational multiply path. It remains stable throughout each job.
+    logic signed [31:0] active_multiplier_reg;
     logic signed [31:0] c2_multiplier_reg;
     logic [GAP_SUM_W-1:0] gap_sum;
     logic [GAP_W-1:0] gap_pos;
@@ -186,7 +188,7 @@ module plantvision_tiny_cnn_pa2 #(
         .BANKED_POOL(BANKED_POOL), .EXTERNAL_CONV(1)
     ) conv1_and_pool (
         .clk_50(clk_50), .rst_n(rst_n), .start_i(conv1_start),
-        .multiplier_i(c1_multiplier_reg),
+        .multiplier_i(active_multiplier_reg),
         .busy_o(conv1_busy), .done_o(conv1_done),
         .error_o(conv1_error), .pooled_complete_o(conv1_complete),
         .act_req_o(), .act_addr_o(), .act_data_i(32'sd0),
@@ -226,7 +228,7 @@ module plantvision_tiny_cnn_pa2 #(
     );
     plantvision_relu_q24 shared_requant (
         .acc_i(engine_acc),
-        .multiplier_i(second_layer ? c2_multiplier_reg : c1_multiplier_reg),
+        .multiplier_i(active_multiplier_reg),
         .q_o(engine_q), .invalid_multiplier_o(engine_invalid)
     );
 
@@ -250,7 +252,7 @@ module plantvision_tiny_cnn_pa2 #(
             score1_o <= 32'sd0;
             conv1_start <= 1'b0;
             conv2_start <= 1'b0;
-            c1_multiplier_reg <= 32'sd0;
+            active_multiplier_reg <= 32'sd0;
             c2_multiplier_reg <= 32'sd0;
             gap_sum <= '0;
             gap_pos <= '0;
@@ -278,7 +280,7 @@ module plantvision_tiny_cnn_pa2 #(
                             error_o <= 1'b1;
                             done_o <= 1'b1;
                         end else begin
-                            c1_multiplier_reg <= conv1_q24_i;
+                            active_multiplier_reg <= conv1_q24_i;
                             c2_multiplier_reg <= conv2_q24_i;
                             busy_o <= 1'b1;
                             conv1_start <= 1'b1;
@@ -295,6 +297,9 @@ module plantvision_tiny_cnn_pa2 #(
                             done_o <= 1'b1;
                             state <= ST_IDLE;
                         end else begin
+                            // Conv1 replay is finished and Conv2 start is
+                            // sampled on the next edge; no additional wait.
+                            active_multiplier_reg <= c2_multiplier_reg;
                             conv2_start <= 1'b1;
                             state <= ST_CONV2;
                         end
