@@ -17,6 +17,8 @@
  * At the edge during ST_TAP_REQ ROMs sample requests and update output data;
  * the following ST_TAP_APPLY edge consumes that registered data.
  * No memory-ready signal exists. A single-port ROM is NOT four read ports.
+ * Experimental FSM: REQ -> APPLY, with next-tap or output decision in APPLY;
+ * ordered prefix overflow still aborts before accumulator/tap advancement.
  *
  * This is candidate RTL only: independent PA2 numerical TB, integrated
  * pool/Conv2/FC, same-stimulus cycle comparison and mapped PPA remain open.
@@ -89,7 +91,6 @@ module plantvision_conv4_pa2 #(
         ST_BIAS_LOAD = 3'd2,
         ST_TAP_REQ = 3'd3,
         ST_TAP_APPLY = 3'd4,
-        ST_TAP_CHECK = 3'd5,
         ST_OUTPUT = 3'd6
     } state_t;
 
@@ -228,18 +229,19 @@ module plantvision_conv4_pa2 #(
                         busy_o <= 1'b0;
                         state <= ST_IDLE;
                     end else begin
+                        // ROM data and ordered prefix-overflow status are
+                        // already valid here. Advance taps at the same edge
+                        // as acc, then issue the next registered ROM request.
+                        // Final output is exposed only after acc updates.
                         acc <= prefix[4][31:0];
-                        state <= ST_TAP_CHECK;
-                    end
-                end
-                ST_TAP_CHECK: begin
-                    if (last_group) begin
-                        state <= ST_OUTPUT;
-                    end else begin
-                        tap_c <= lane_c[4];
-                        tap_y <= lane_y[4];
-                        tap_x <= lane_x[4];
-                        state <= ST_TAP_REQ;
+                        if (last_group) begin
+                            state <= ST_OUTPUT;
+                        end else begin
+                            tap_c <= lane_c[4];
+                            tap_y <= lane_y[4];
+                            tap_x <= lane_x[4];
+                            state <= ST_TAP_REQ;
+                        end
                     end
                 end
                 ST_OUTPUT: if (out_ready_i) begin
