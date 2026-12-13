@@ -56,3 +56,21 @@ smoke expecting midframe state changes is intentionally not imported into
 this experimental branch. Developer checks do not replace Long's review.
 Group must approve D0/D1, model and final I/O contract, update independent
 test coverage for combined system, and review CI before merge.
+
+## Width-bounded VGA arithmetic follow-up
+The 32-bit inferred division/modulo operations in the initial renderer were
+replaced by exact bounded unsigned arithmetic: image offsets 9-bit (0..319),
+label horizontal offset 8-bit (0..149), vertical offset 4-bit (0..13), glyph
+bit index 6-bit (0..34 for valid coordinates). All three trained result PPMs
+(including reset recovery) are byte-identical to the pre-change captures.
+The same final executable also passes the synthetic 11-frame smoke.
+
+Yosys 0.33 generic synth -flatten -noabc, check -assert, stat and ltp -noff:
+whole system 52839 -> 34642 cells, longest topological path 924 -> 168;
+VGA alone 19982 -> 1776 cells, path 927 -> 168. These are generic cell counts
+and structural path lengths, NOT mapped SKY130 area or timing. External
+image/weight ROMs are excluded. The 50 MHz prelayout STA result applies only
+to the earlier CNN core, not the full system. make check, make sim (PA1
+existing suite), make synth (PA1 generic: 38781 cells, 8795 FF, depth 73)
+and make demo passed on this integration experiment. PA1/CNN sources did
+not change in the VGA width follow-up. Independent review is still required.

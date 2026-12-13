@@ -67,7 +67,10 @@ module plantvision_vga_640x480 (
         input logic [7:0] ch, input logic [2:0] fy, input logic [2:0] fx
     );
         logic [34:0] glyph;
+        logic [5:0] glyph_bit;
         begin
+            // Valid font coordinates: fy 0..6, fx 0..4, index 0..34.
+            glyph_bit = 6'd34 - ({3'b0,fy} * 6'd5 + {3'b0,fx});
             case (ch)
                 "A": glyph={5'b01110,5'b10001,5'b10001,5'b11111,5'b10001,5'b10001,5'b10001};
                 "C": glyph={5'b01111,5'b10000,5'b10000,5'b10000,5'b10000,5'b10000,5'b01111};
@@ -87,7 +90,7 @@ module plantvision_vga_640x480 (
                 "Y": glyph={5'b10001,5'b10001,5'b01010,5'b00100,5'b00100,5'b00100,5'b00100};
                 default: glyph='0;
             endcase
-            font_pixel=(fx < 5 && fy < 7) ? glyph[34-(fy*5+fx)] : 1'b0;
+            font_pixel=(fx < 5 && fy < 7) ? glyph[glyph_bit] : 1'b0;
         end
     endfunction
 
@@ -158,8 +161,14 @@ module plantvision_vga_640x480 (
     assign active_o = h_count < H_ACTIVE && v_count < V_ACTIVE;
     assign image_visible_o = h_count >= 32 && h_count < 352 &&
                              v_count >= 100 && v_count < 420;
-    assign image_x_o = image_visible_o ? (h_count-32)/10 : 5'd0;
-    assign image_y_o = image_visible_o ? (v_count-100)/10 : 5'd0;
+    // Within the visible source window, offsets are 0..319. Outside
+    // it, these modular values are masked. Avoid 32-bit constant divides.
+    wire [8:0] image_dx = h_count[8:0] - 9'd32;
+    wire [8:0] image_dy = v_count[8:0] - 9'd100;
+    wire [8:0] image_xq = image_dx / 9'd10;
+    wire [8:0] image_yq = image_dy / 9'd10;
+    assign image_x_o = image_visible_o ? image_xq[4:0] : 5'd0;
+    assign image_y_o = image_visible_o ? image_yq[4:0] : 5'd0;
     assign hsync_o = !(h_count >= H_ACTIVE+H_FP &&
                        h_count < H_ACTIVE+H_FP+H_SYNC);
     assign vsync_o = !(v_count >= V_ACTIVE+V_FP &&
@@ -168,6 +177,12 @@ module plantvision_vga_640x480 (
     // The LCD-style panel, 10x image scaler and 5x7 glyphs are all RTL.
     // The C++ display harness must only drive external pixel inputs and
     // capture VGA pins: it must not render overlays in software.
+    // The label spans only 150x14 pixels. Unsigned modular subtraction
+    // produces the exact offset in that window (including x=512 wrap).
+    wire [7:0] label_dx = h_count[7:0] - 8'd134;
+    wire [3:0] label_dy = v_count[3:0] - 4'd12;
+    wire [7:0] label_iq = label_dx / 8'd15;
+    wire [7:0] label_fxq = (label_dx % 8'd15) / 8'd3;
     always_comb begin
         label_index = 0;
         font_x = 0;
@@ -175,9 +190,9 @@ module plantvision_vga_640x480 (
         label_pixel = 1'b0;
         if (h_count >= 390 && h_count < 540 &&
             v_count >= 220 && v_count < 234) begin
-            label_index = (h_count-390)/15;
-            font_x = ((h_count-390)%15)/3;
-            font_y = (v_count-220)/2;
+            label_index = label_iq[3:0];
+            font_x = label_fxq[2:0];
+            font_y = label_dy[3:1];
             label_pixel = font_pixel(letter,font_y,font_x);
         end
     end
