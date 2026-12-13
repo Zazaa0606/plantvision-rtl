@@ -8,7 +8,7 @@
 # make sim-pa2-independent - independently written full-CNN scalar reference
 # make synth         - generic Yosys PA1 stats; NOT a SKY130 PPA result
 # make synth-sky130  - requires verified SKY130_LIB typical-corner .lib
-# make demo          - remains blocked until VGA Verilator C++ harness exists.
+# make demo          - developer system smoke with Verilator C++ and synthetic ROMs
 #
 # In Windows GNU Make, use the available python.exe; Linux/WSL uses python3.
 ifeq ($(OS),Windows_NT)
@@ -46,6 +46,8 @@ synth:
 synth-sky130:
 	$(PYTHON) sw/scripts/run_synth.py --flow sky130
 
+# Optional DEMO_FIXTURES points to private local trained ROMs + report.json.
+# Synthetic fixtures are generated under ignored build by default.
+DEMO_OUTPUT ?= build/system_demo
 demo:
-	@echo "NOT IMPLEMENTED: Verilator CNN + VGA C++ harness is not integrated" >&2
-	@exit 2
+	$(PYTHON) sw/scripts/run_system_demo.py --output "$(DEMO_OUTPUT)" $(if $(DEMO_FIXTURES),--fixtures "$(DEMO_FIXTURES)",)
