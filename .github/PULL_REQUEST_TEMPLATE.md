@@ -1,21 +1,27 @@
-## Linked issue
-Closes #
+## Scope / linked issue
+- Issue:
+- Objective:
+- Explicitly out of scope:
 
-## Spec/interface impact
+## Changed files and interface contracts
+- Files:
+- I/O, clock/reset, latency, numerical/timing impact:
+- New Markdown files (if any): reason and owner approval:
 
-## Changed files and intended functionality
+## Reproducible verification
+| Level / command | Environment | PASS / FAIL / BLOCKED / NOT RUN | Evidence |
+| --- | --- | --- | --- |
+| Scaffold check | | | |
+| Python model / unit test | | | |
+| RTL acceptance (independent author) | | | |
+| RTL integration / demo / PPA | | | |
 
-## Actual tests, commands and logs
+## Risks, blockers and data security
+- Known limitations and unresolved decisions:
+- Nông Lâm data read-only, no raw data/test leakage:
+- Secrets, generated artifacts and unrelated changes checked:
 
-## Independent acceptance TB
-- [ ] TB author differs from corresponding RTL module implementer
-- [ ] Proof for reset, invalid/boundary cases and reference model
-
-## Research data protection
-- [ ] No Nông Lâm raw/test data changes or leaks
-- [ ] Class mapping not silently converted from REVIEW
-
-## AI use and discovered mistakes
-
-## Review
-- [ ] Independent team review and CI passed
+## AI assistance / review
+- AI used, key assumptions and errors corrected:
+- Human review requested; comments resolved:
+- No author-written acceptance TB for authored RTL:

@@ -16,6 +16,7 @@ from run_pa2_conv4_independent import executable
 
 
 def changed(tb: str, old: str, new: str) -> str:
+    """Replace an expected PA1 template span, failing if the span is absent."""
     if old not in tb:
         raise AssertionError(f"Missing expected PA1 template span: {old[:80]}")
     return tb.replace(old, new)
@@ -84,6 +85,7 @@ def run_case(
     repo: Path, iverilog: Path, dims: tuple[int, int, int, int, int],
     seed: int, scenario: str, m1: int, m2: int,
 ) -> None:
+    """Compile and run one PA2 developer smoke case with the selected Icarus tools."""
     iverilog = Path(shutil.which(str(iverilog)) or executable("iverilog"))
     with tempfile.TemporaryDirectory(prefix=f"pv_pa2_full_{scenario}_") as directory:
         tmp = Path(directory)

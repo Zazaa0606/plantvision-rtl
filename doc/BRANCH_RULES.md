@@ -1,7 +1,7 @@
 # Branch policy — protect-main (2026-11-09)
 
-## GitHub enforcement status: NOT ENFORCED
-Repository: `Zazaa0606/plantvision-rtl` (Private).
+## Historical GitHub enforcement status (2026-11-09): NOT ENFORCED
+Repository: `Zazaa0606/plantvision-rtl` (Private at the historical check). The settings page was observed Public on 2026-12-13; current branch protection has not been reverified. No visibility or ruleset change is proposed here.
 
 The GitHub Settings → Rulesets page explicitly warns: **rulesets will not be enforced on this private repository until moving to a GitHub Team organization account**. An attempt to save a disabled `protect-main` ruleset through the web UI returned **"You can’t perform that action at this time."** Thus, there is **no verified saved or active GitHub ruleset** at this stage. Do not imply direct commits to `main` are blocked. This document records the intended workflow, not a technical guarantee.
 
@@ -13,7 +13,7 @@ The GitHub Settings → Rulesets page explicitly warns: **rulesets will not be e
 - Re-run checks after changes; stale approval must be revisited.
 - Do not force-push or delete `main`; do not directly push to main except the one-time initial bootstrap.
 - Acceptance TB must be authored by someone other than the corresponding RTL module designer.
-- CI job currently named `spec-scaffold`, checks **only** repository structure and spec, NOT RTL simulation, synthesis or demo.
+- The `repo-check` workflow checks repository policy and the Python VGA timing reference, not RTL. Separate CI workflows run RTL simulation, synthesis and the synthetic system demo.
 
 ## Intended ruleset when eligible
 

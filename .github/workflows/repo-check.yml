@@ -13,5 +13,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validate repository layout and spec
         run: python3 sw/scripts/check_repo.py
+      - name: Python VGA timing reference tests
+        run: python3 -m unittest discover -s sw/model -p test_vga_timing.py -v
       - name: Scope warning
-        run: echo 'Spec/scaffold check only, RTL sim/synth/demo not implemented.'
+        run: echo "Repository policy and Python VGA reference only; not RTL or independent acceptance."

@@ -26,6 +26,7 @@ SOURCES = (
 
 
 def executable(name: str) -> str:
+    """Resolve the requested simulator tool or its environment override."""
     override = os.getenv(name.upper())
     if override:
         found = shutil.which(override) or override
@@ -43,6 +44,7 @@ def executable(name: str) -> str:
 
 
 def main() -> int:
+    """Run the independent full CNN synthetic regression and return its status."""
     try:
         for path in SOURCES:
             if not path.is_file():

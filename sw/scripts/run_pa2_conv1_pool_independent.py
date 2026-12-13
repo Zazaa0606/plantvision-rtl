@@ -25,6 +25,7 @@ SOURCES = (
 
 
 def tool(name: str) -> str:
+    """Resolve a simulator executable, honoring the environment override."""
     override = os.getenv(name.upper())
     if override:
         path = shutil.which(override) or override
@@ -42,6 +43,7 @@ def tool(name: str) -> str:
 
 
 def main() -> int:
+    """Run the Conv1 and pool verification entrypoint and return its exit status."""
     try:
         for source in SOURCES:
             if not source.is_file():
