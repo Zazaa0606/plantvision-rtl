@@ -139,6 +139,7 @@ module plantvision_top #(
     plantvision_vga_640x480 vga (
         .clk_50(clk_50),.rst_n(rst_n),
         .busy_i(busy_o),.error_i(error_o),
+        .display_sample_id_i(display_sample_id_o),.display_sample_valid_i(display_sample_valid_o),
         .result_valid_i(result_valid_o),.class_id_i(class_id_o),
         .image_rgb_i(display_sample_valid_o ? display_rgb_i : 12'h000),
         .image_x_o(display_x_o),.image_y_o(display_y_o),

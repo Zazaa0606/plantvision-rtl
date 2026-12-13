@@ -96,6 +96,7 @@ module plantvision_pa2_vga_top #(
     plantvision_vga_640x480 vga (
         .clk_50(clk_50),.rst_n(rst_n),
         .busy_i(busy_o),.error_i(error_o),
+        .display_sample_id_i(4'd0),.display_sample_valid_i(1'b0),
         .result_valid_i(result_valid_o),.class_id_i(class_id_o),
         .image_rgb_i(display_rgb_i),
         .image_x_o(display_x_o),.image_y_o(display_y_o),

@@ -25,8 +25,7 @@ CNN core only, not for this expanded system.
   the inference by up to two frame boundaries for a short isolated job.
 * display_state_o is a diagnostic read-only output: 0 READY, 1 PROCESSING,
   2 HEALTHY, 3 DISEASED, 4 ERROR. C++ captures pins, never injects a class
-  or draws an overlay. Input/sample-ID text and a physical memory subsystem
-  are not implemented. Display image and state do not change mid-frame.
+  or draws an overlay. Physical memory subsystem is not implemented. The E3 UI follow-up below adds INPUT and sample-ID text. Display image and state do not change mid-frame.
 
 ## Run
 Linux/WSL with Python 3, Verilator (tested 5.020), GNU make and C++17 compiler:
@@ -74,3 +73,8 @@ to the earlier CNN core, not the full system. make check, make sim (PA1
 existing suite), make synth (PA1 generic: 38781 cells, 8795 FF, depth 73)
 and make demo passed on this integration experiment. PA1/CNN sources did
 not change in the VGA width follow-up. Independent review is still required.
+
+
+## E3 UI follow-up
+Added INPUT header and footer IDLE/BUSY/DONE/ERR with two decimal sample-ID digits, or -- if invalid. All text is RTL glyph lookup; IDs arrive from the already latched display snapshot. Legacy wrapper ties the new metadata inputs invalid. Coordinate decode is separated from glyph lookup after initial five-frame Icarus run timed out at 180s.
+Rerun standalone developer probe: five full frames READY/PROCESSING/HEALTHY/DISEASED/ERROR, 26250 glyph-region pixels and 512000 image pixels checked, zero mismatches, includes IDs 00,15 and invalid. Top-level Icarus elaboration PASS. Existing CNN source unchanged. The previous 47923d1 system demo and generic synthesis evidence does not automatically apply to this UI revision. Final combined Verilator demo and system mapped STA must be rerun after E: / WSL is stable. No new acceptance TB in repository, no independent approval.
