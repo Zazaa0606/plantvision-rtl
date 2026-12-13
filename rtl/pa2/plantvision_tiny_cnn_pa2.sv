@@ -1,4 +1,4 @@
-/* PA2 full two-class TinyCNN candidate: Conv1 4-MAC, streaming MaxPool with four replicated pool memories, Conv2 4-MAC, GAP, FC/Argmax. Four synchronous external image/weight ports per convolution; generic logic only. No physical RAM or mapped STA acceptance. */
+/* Experimental banked + shared PA2: one four-lane dual-shape convolution and one Q24, reused sequentially for Conv1 and Conv2. Existing FC MAC remains separate. No physical PPA/STA claim. */
 module plantvision_tiny_cnn_pa2 #(
     parameter integer IMG_W = 32,
     parameter integer IMG_H = 32,
@@ -10,7 +10,9 @@ module plantvision_tiny_cnn_pa2 #(
     parameter integer C1_B_AW = (C1 < 2) ? 1 : $clog2(C1),
     parameter integer C2_W_AW = (C2*C1*9 < 2) ? 1 : $clog2(C2*C1*9),
     parameter integer C2_B_AW = (C2 < 2) ? 1 : $clog2(C2),
-    parameter integer FC_W_AW = (2*C2 < 2) ? 1 : $clog2(2*C2)
+    parameter integer FC_W_AW = (2*C2 < 2) ? 1 : $clog2(2*C2),
+    // Experimental branch only; 0 restores legacy replicated storage.
+    parameter integer BANKED_POOL = 1
 ) (
     input  logic clk_50,
     input  logic rst_n,
@@ -105,7 +107,9 @@ module plantvision_tiny_cnn_pa2 #(
     logic signed [31:0] c2_out_acc;
     logic [7:0] c2_q;
     logic c2_invalid;
-    logic signed [31:0] c1_multiplier_reg;
+    // Select the Q24 scale at the layer transition, not in the
+    // combinational multiply path. It remains stable throughout each job.
+    logic signed [31:0] active_multiplier_reg;
     logic signed [31:0] c2_multiplier_reg;
     logic [GAP_SUM_W-1:0] gap_sum;
     logic [GAP_W-1:0] gap_pos;
@@ -135,46 +139,101 @@ module plantvision_tiny_cnn_pa2 #(
     assign gap_sum_next = gap_sum + c2_q;
     assign gap_rounded = gap_sum_next + GAP_ROUND_HALF;
 
+    // One complete four-lane engine and one Q24 block are time-shared.
+    // ST_CONV1 remains active through pool replay; ST_CONV2 starts only
+    // after replay completes. External ROM ports keep their old widths.
+    localparam integer SH_AW = IMG_AW > P_AW ? IMG_AW : P_AW;
+    localparam integer SH_WAW = C1_W_AW > C2_W_AW ? C1_W_AW : C2_W_AW;
+    localparam integer SH_BAW = C1_B_AW > C2_B_AW ? C1_B_AW : C2_B_AW;
+    localparam integer C1_O_AW = IMG_W*IMG_H*C1<=1 ? 1 : $clog2(IMG_W*IMG_H*C1);
+    localparam integer SH_OAW = C1_O_AW > C2_O_AW ? C1_O_AW : C2_O_AW;
+    // Registered routing phase. It is updated only on successful job
+    // start/layer handoff, remains stable while ROM responses are consumed,
+    // and need not be decoded from the main FSM on the MAC datapath.
+    // During FC/idle the engine issues no requests.
+    logic second_layer;
+    wire engine_start1, engine_ready1;
+    wire engine_busy, engine_done, engine_error, engine_valid;
+    wire [SH_OAW-1:0] engine_addr;
+    wire signed [31:0] engine_acc;
+    wire [3:0] engine_act_req, engine_weight_req;
+    wire [4*SH_AW-1:0] engine_act_addr;
+    wire [4*SH_WAW-1:0] engine_weight_addr;
+    wire engine_bias_req;
+    wire [SH_BAW-1:0] engine_bias_addr;
+    wire [7:0] engine_q;
+    wire engine_invalid;
+
+    assign img_req_o = second_layer ? 4'b0 : engine_act_req;
+    assign c1_weight_req_o = second_layer ? 4'b0 : engine_weight_req;
+    assign c2_act_req = second_layer ? engine_act_req : 4'b0;
+    assign c2_weight_req_o = second_layer ? engine_weight_req : 4'b0;
+    for (genvar lane=0; lane<4; lane=lane+1) begin : shared_rom_route
+        assign img_addr_o[lane*IMG_AW +: IMG_AW] = engine_act_addr[lane*SH_AW +: IMG_AW];
+        assign c2_act_addr[lane*P_AW +: P_AW] = engine_act_addr[lane*SH_AW +: P_AW];
+        assign c1_weight_addr_o[lane*C1_W_AW +: C1_W_AW] = engine_weight_addr[lane*SH_WAW +: C1_W_AW];
+        assign c2_weight_addr_o[lane*C2_W_AW +: C2_W_AW] = engine_weight_addr[lane*SH_WAW +: C2_W_AW];
+    end
+    assign c1_bias_req_o = !second_layer && engine_bias_req;
+    assign c2_bias_req_o = second_layer && engine_bias_req;
+    assign c1_bias_addr_o = engine_bias_addr[C1_B_AW-1:0];
+    assign c2_bias_addr_o = engine_bias_addr[C2_B_AW-1:0];
+    assign conv2_busy = second_layer && engine_busy;
+    assign conv2_done = second_layer && engine_done;
+    assign conv2_error = second_layer && engine_error;
+    assign c2_out_valid = second_layer && engine_valid;
+    assign c2_out_addr = engine_addr[C2_O_AW-1:0];
+    assign c2_out_acc = engine_acc;
+    assign c2_q = engine_q;
+    assign c2_invalid = engine_invalid;
+
     plantvision_conv1_pool_pa2 #(
-        .IN_W(IMG_W), .IN_H(IMG_H), .IN_C(C0), .OUT_C(C1)
+        .IN_W(IMG_W), .IN_H(IMG_H), .IN_C(C0), .OUT_C(C1),
+        .BANKED_POOL(BANKED_POOL), .EXTERNAL_CONV(1)
     ) conv1_and_pool (
         .clk_50(clk_50), .rst_n(rst_n), .start_i(conv1_start),
-        .multiplier_i(c1_multiplier_reg),
+        .multiplier_i(active_multiplier_reg),
         .busy_o(conv1_busy), .done_o(conv1_done),
         .error_o(conv1_error), .pooled_complete_o(conv1_complete),
-        .act_req_o(img_req_o), .act_addr_o(img_addr_o),
-        .act_data_i(img_data_i),
-        .weight_req_o(c1_weight_req_o),
-        .weight_addr_o(c1_weight_addr_o),
-        .weight_data_i(c1_weight_data_i),
-        .bias_req_o(c1_bias_req_o), .bias_addr_o(c1_bias_addr_o),
-        .bias_data_i(c1_bias_data_i),
+        .act_req_o(), .act_addr_o(), .act_data_i(32'sd0),
+        .weight_req_o(), .weight_addr_o(), .weight_data_i(32'sd0),
+        .bias_req_o(), .bias_addr_o(), .bias_data_i(32'sd0),
         .pool_valid_o(c1_pool_valid), .pool_ready_i(1'b1),
         .pool_addr_o(c1_pool_addr), .pool_data_o(c1_pool_word),
         .pool_read_req_i(c2_act_req), .pool_read_addr_i(c2_act_addr),
-        .pool_read_data_o(c2_act_data)
+        .pool_read_data_o(c2_act_data),
+        .ext_start_o(engine_start1), .ext_ready_o(engine_ready1),
+        .ext_busy_i(!second_layer && engine_busy),
+        .ext_done_i(!second_layer && engine_done),
+        .ext_error_i(!second_layer && engine_error),
+        .ext_valid_i(!second_layer && engine_valid),
+        .ext_addr_i(engine_addr[C1_O_AW-1:0]), .ext_acc_i(engine_acc),
+        .ext_quantized_i(engine_q), .ext_invalid_i(engine_invalid)
     );
 
     plantvision_conv4_pa2 #(
-        .IN_W(PW), .IN_H(PH), .IN_C(C1), .OUT_C(C2)
-    ) conv2 (
-        .clk_50(clk_50), .rst_n(rst_n), .start_i(conv2_start),
-        .busy_o(conv2_busy), .done_o(conv2_done), .error_o(conv2_error),
-        .act_req_o(c2_act_req), .act_addr_o(c2_act_addr),
-        .act_data_i(c2_act_data),
-        .weight_req_o(c2_weight_req_o),
-        .weight_addr_o(c2_weight_addr_o),
-        .weight_data_i(c2_weight_data_i),
-        .bias_req_o(c2_bias_req_o), .bias_addr_o(c2_bias_addr_o),
-        .bias_data_i(c2_bias_data_i),
-        .out_valid_o(c2_out_valid),
-        .out_ready_i(state == ST_CONV2),
-        .out_addr_o(c2_out_addr), .out_acc_o(c2_out_acc)
+        .IN_W(IMG_W), .IN_H(IMG_H), .IN_C(C0), .OUT_C(C1),
+        .ACT_AW(SH_AW), .WGT_AW(SH_WAW), .BIAS_AW(SH_BAW), .OUT_AW(SH_OAW),
+        .DUAL_LAYER(1), .W2(PW), .H2(PH), .IC2(C1), .OC2(C2)
+    ) shared_conv (
+        .clk_50(clk_50), .rst_n(rst_n),
+        .start_i(second_layer ? conv2_start : engine_start1),
+        .layer2_i(second_layer),
+        .busy_o(engine_busy), .done_o(engine_done), .error_o(engine_error),
+        .act_req_o(engine_act_req), .act_addr_o(engine_act_addr),
+        .act_data_i(second_layer ? c2_act_data : img_data_i),
+        .weight_req_o(engine_weight_req), .weight_addr_o(engine_weight_addr),
+        .weight_data_i(second_layer ? c2_weight_data_i : c1_weight_data_i),
+        .bias_req_o(engine_bias_req), .bias_addr_o(engine_bias_addr),
+        .bias_data_i(second_layer ? c2_bias_data_i : c1_bias_data_i),
+        .out_valid_o(engine_valid),
+        .out_ready_i(second_layer ? 1'b1 : engine_ready1),
+        .out_addr_o(engine_addr), .out_acc_o(engine_acc)
     );
-
-    plantvision_relu_q24 conv2_requant (
-        .acc_i(c2_out_acc), .multiplier_i(c2_multiplier_reg),
-        .q_o(c2_q), .invalid_multiplier_o(c2_invalid)
+    plantvision_relu_q24 shared_requant (
+        .acc_i(engine_acc),
+        .multiplier_i(active_multiplier_reg),
+        .q_o(engine_q), .invalid_multiplier_o(engine_invalid)
     );
 
     plantvision_mac_s8 fc_mac (
@@ -188,6 +247,7 @@ module plantvision_tiny_cnn_pa2 #(
     always_ff @(posedge clk_50) begin
         if (!rst_n) begin
             state <= ST_IDLE;
+            second_layer <= 1'b0;
             busy_o <= 1'b0;
             done_o <= 1'b0;
             error_o <= 1'b0;
@@ -197,7 +257,7 @@ module plantvision_tiny_cnn_pa2 #(
             score1_o <= 32'sd0;
             conv1_start <= 1'b0;
             conv2_start <= 1'b0;
-            c1_multiplier_reg <= 32'sd0;
+            active_multiplier_reg <= 32'sd0;
             c2_multiplier_reg <= 32'sd0;
             gap_sum <= '0;
             gap_pos <= '0;
@@ -225,7 +285,8 @@ module plantvision_tiny_cnn_pa2 #(
                             error_o <= 1'b1;
                             done_o <= 1'b1;
                         end else begin
-                            c1_multiplier_reg <= conv1_q24_i;
+                            second_layer <= 1'b0;
+                            active_multiplier_reg <= conv1_q24_i;
                             c2_multiplier_reg <= conv2_q24_i;
                             busy_o <= 1'b1;
                             conv1_start <= 1'b1;
@@ -242,6 +303,10 @@ module plantvision_tiny_cnn_pa2 #(
                             done_o <= 1'b1;
                             state <= ST_IDLE;
                         end else begin
+                            // Conv1 replay is finished and Conv2 start is
+                            // sampled on the next edge; no additional wait.
+                            second_layer <= 1'b1;
+                            active_multiplier_reg <= c2_multiplier_reg;
                             conv2_start <= 1'b1;
                             state <= ST_CONV2;
                         end
