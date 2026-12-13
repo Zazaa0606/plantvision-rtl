@@ -1,0 +1,44 @@
+name: system-verilator-demo
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-system-demo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Verilator and build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends verilator g++ make python3
+          verilator --version
+          g++ --version
+      - name: Run synthetic CNN to VGA developer demo
+        run: |
+          make demo
+          grep -F 'SYSTEM_DEVELOPER_DEMO_PASS frames=11 reset_recovery=PASS' build/system_demo/demo.log
+          test "$(grep -c '^FRAME ' build/system_demo/demo.log)" -eq 11
+          test -s build/system_demo/frames/sample0.ppm
+          test -s build/system_demo/frames/sample1.ppm
+          cmp build/system_demo/frames/sample0.ppm build/system_demo/frames/recovered_sample0.ppm
+      - name: Retain synthetic developer evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-system-demo-evidence
+          path: |
+            build/system_demo/compile.log
+            build/system_demo/demo.log
+            build/system_demo/frames/*.ppm
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Scope
+        run: echo "Synthetic developer system smoke only; not independent acceptance, trained accuracy or physical timing."
