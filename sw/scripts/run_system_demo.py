@@ -13,6 +13,7 @@ RTL=["rtl/common/plantvision_mac_s8.sv","rtl/common/plantvision_relu_q24.sv",
 def synthetic(root):
     # Same simple center-tap model, positive red channel passes through both
     # convolutions, FC = [64-x,x]. RGB fixtures differ only by input.
+    """Generate two synthetic images and one shared model with known scores."""
     w1=[0]*108; w1[4]=1
     w2=[0]*288; w2[4]=1
     wf=[0]*16;wf[0]=-1;wf[8]=1
@@ -29,6 +30,7 @@ def synthetic(root):
     return [64,0,-36,100]
 
 def main():
+    """Build the Verilator system and run its synthetic or private fixture demo."""
     ap=argparse.ArgumentParser()
     ap.add_argument("--fixtures",type=Path)
     ap.add_argument("--output",type=Path,default=ROOT/"build/system_demo")

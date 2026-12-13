@@ -70,6 +70,7 @@ def run(repo: Path, mode: str) -> None:
 
 
 def main() -> int:
+    """Parse the requested simulation case and run the RTL regression."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", choices=("both", "small", "full"), default="both")
     args = parser.parse_args()

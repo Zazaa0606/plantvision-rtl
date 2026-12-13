@@ -63,6 +63,7 @@ def determine_runner(repo: Path, output: Path) -> tuple[list[str], str, str]:
 
 
 def yosys_visible_file(path: Path, command: list[str], distro: str) -> str:
+    """Translate a source path when Yosys runs through WSL."""
     if command[0].lower().endswith("wsl.exe"):
         return wsl_path(path, distro)
     return str(path.resolve()).replace("\\", "/")
@@ -76,6 +77,7 @@ def quote_yosys(path: str) -> str:
 
 
 def build_script(root: str, size: str, flow: str, liberty: str | None) -> str:
+    """Build the Yosys script for the requested synthesis flow and shape."""
     source = " ".join(quote_yosys(f"{root}/{name}") for name in RTL_FILES)
     instructions = [f"read_verilog -sv {source}"]
     if size == "small":
@@ -217,6 +219,7 @@ def validate_mapped_statistics(stats: dict, liberty_cells: set[str]) -> float:
 
 
 def main() -> int:
+    """Run the selected synthesis flow and validate its report."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--flow", choices=("generic", "sky130"), default="generic")
     parser.add_argument("--size", choices=("nominal", "small"), default="nominal")

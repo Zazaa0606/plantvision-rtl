@@ -29,6 +29,7 @@ COMPARE_SOURCES = (
 
 
 def executable(name: str) -> str:
+    """Resolve a required simulator executable using its configured override."""
     supplied = os.getenv(name.upper())
     if supplied:
         target = shutil.which(supplied) or supplied
@@ -46,6 +47,7 @@ def executable(name: str) -> str:
 
 
 def main() -> int:
+    """Compile and execute the PA2 convolution verification cases."""
     try:
         for source in (*SOURCES, *COMPARE_SOURCES):
             if not source.is_file():

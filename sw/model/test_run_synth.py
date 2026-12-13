@@ -15,6 +15,7 @@ from run_synth import (build_script, extract_summary, inspect_sky130_liberty,
 
 
 class YosysFlowContracts(unittest.TestCase):
+    """Exercise generic and mapped synthesis command and report contracts."""
     def test_generic_is_default_nominal_without_physical_mapping(self) -> None:
         script = build_script("/tmp/pv", "nominal", "generic", None)
         self.assertIn("synth -flatten -top plantvision_tiny_cnn_pa1 -noabc", script)
