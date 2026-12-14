@@ -29,6 +29,15 @@ jobs:
           test -s build/system_demo/frames/sample0.ppm
           test -s build/system_demo/frames/sample1.ppm
           cmp build/system_demo/frames/sample0.ppm build/system_demo/frames/recovered_sample0.ppm
+      - name: Run same system port contract with PA1
+        run: |
+          python3 sw/scripts/run_system_demo.py --variant pa1 --output build/system_demo_pa1
+          grep -F 'SYSTEM_DEVELOPER_DEMO_PASS frames=11 reset_recovery=PASS' build/system_demo_pa1/demo.log
+          test "$(grep -c '^FRAME ' build/system_demo_pa1/demo.log)" -eq 11
+          cmp build/system_demo_pa1/frames/sample0.ppm build/system_demo_pa1/frames/recovered_sample0.ppm
+          for sample in sample0 sample1 recovered_sample0; do
+            cmp "build/system_demo/frames/$sample.ppm" "build/system_demo_pa1/frames/$sample.ppm"
+          done
       - name: Retain synthetic developer evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -38,6 +47,9 @@ jobs:
             build/system_demo/compile.log
             build/system_demo/demo.log
             build/system_demo/frames/*.ppm
+            build/system_demo_pa1/compile.log
+            build/system_demo_pa1/demo.log
+            build/system_demo_pa1/frames/*.ppm
           if-no-files-found: warn
           retention-days: 14
       - name: Scope
