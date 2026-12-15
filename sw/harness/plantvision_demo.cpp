@@ -9,6 +9,10 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#ifndef PLANTVISION_CNN_LANES
+#define PLANTVISION_CNN_LANES 4
+#endif
+static_assert(PLANTVISION_CNN_LANES == 1 || PLANTVISION_CNN_LANES == 4);
 namespace fs = std::filesystem;
 using Words = std::vector<uint32_t>;
 static void require(bool ok, const char* why) { if(!ok) throw std::runtime_error(why); }
@@ -113,6 +117,12 @@ class Demo {
                  b1=d.c1_bias_data_i,b2=d.c2_bias_data_i,bf=d.fc_bias_data_i;
         uint8_t wf=d.fc_weight_data_i;
         if(d.rst_n) {
+            if constexpr (PLANTVISION_CNN_LANES == 1) {
+                require((d.img_req_o & 14)==0 && (d.c1_weight_req_o & 14)==0 &&
+                        (d.c2_weight_req_o & 14)==0, "PA1 unused lane request");
+                require((d.img_addr_o >> 12)==0 && (d.c1_weight_addr_o >> 7)==0 &&
+                        (d.c2_weight_addr_o >> 9)==0, "PA1 unused lane address");
+            }
             if(d.img_req_o) img=packed(img,d.img_req_o,d.img_addr_o,12,samples.at(d.cnn_sample_id_o).chw);
             w1=packed(w1,d.c1_weight_req_o,d.c1_weight_addr_o,7,m.w1);
             w2=packed(w2,d.c2_weight_req_o,d.c2_weight_addr_o,9,m.w2);
@@ -148,14 +158,14 @@ class Demo {
         for(unsigned i=0;i<20;++i)tick();
         start(15); // ignored while busy; must neither change ID nor raise error
         require(d.busy_o&&!d.error_o&&d.cnn_sample_id_o==sid,"busy START ignored");
-        for(unsigned i=0;!d.done_o&&i<200000;++i) {
+        for(unsigned i=0;!d.done_o&&i<(PLANTVISION_CNN_LANES==1 ? 700000u : 200000u);++i) {
             d.sample_id_i=(i&1)?1:0;tick();
             require(d.cnn_sample_id_o==sid,"CNN ID changed");
         }
         auto& s=samples.at(sid);
         require(d.done_o&&!d.busy_o&&!d.error_o&&d.result_valid_o,"completion contract");
         require(int32_t(d.score0_o)==s.a&&int32_t(d.score1_o)==s.b&&d.class_id_o==s.cls,"CNN score mismatch");
-        require(clocks-begin==114749,"inference cycles");
+        require(clocks-begin==(PLANTVISION_CNN_LANES==1 ? 573501u : 114749u),"inference cycles");
         std::cout<<"CNN_DONE sample="<<sid<<" scores="<<s.a<<","<<s.b<<" class="<<s.cls<<" cycles="<<clocks-begin<<"\n";
         tick();require(!d.done_o&&d.result_valid_o,"done pulse");
     }
