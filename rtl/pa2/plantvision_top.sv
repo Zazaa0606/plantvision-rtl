@@ -1,4 +1,11 @@
-// Developer system experiment; external immutable sample and model ROMs.
+/**
+ * Common CNN/VGA system port contract for PA1 and PA2.
+ * CNN_LANES=1 selects PA1 on lane zero; upper ROM request/address lanes
+ * are zero. CNN_LANES=4 (default) retains PA2. External immutable sample
+ * and model ROM responses have one clock latency; VGA RGB is combinational.
+ * Both variants use the same synchronous reset, sample-ID and VGA snapshot.
+ * Latency differs by variant; no physical ROM implementation is implied.
+ */
 module plantvision_top #(
     parameter integer SAMPLE_COUNT = 2,
     parameter integer IMG_W = 32,
@@ -11,7 +18,8 @@ module plantvision_top #(
     parameter integer C1_B_AW = (C1 < 2) ? 1 : $clog2(C1),
     parameter integer C2_W_AW = (C2*C1*9 < 2) ? 1 : $clog2(C2*C1*9),
     parameter integer C2_B_AW = (C2 < 2) ? 1 : $clog2(C2),
-    parameter integer FC_W_AW = (2*C2 < 2) ? 1 : $clog2(2*C2)
+    parameter integer FC_W_AW = (2*C2 < 2) ? 1 : $clog2(2*C2),
+    parameter integer CNN_LANES = 4
 ) (
     input  logic clk_50,
     input  logic rst_n,
@@ -113,28 +121,63 @@ module plantvision_top #(
             initial $fatal(1, "VGA source renderer requires 32x32 image");
     endgenerate
 
-    plantvision_tiny_cnn_pa2 #(
-        .IMG_W(IMG_W),.IMG_H(IMG_H),.C0(C0),.C1(C1),.C2(C2)
-    ) cnn (
-        .clk_50(clk_50),.rst_n(rst_n),.start_i(cnn_start),
-        .conv1_q24_i(conv1_q24_i),.conv2_q24_i(conv2_q24_i),
-        .busy_o(cnn_busy),.done_o(cnn_done),.error_o(cnn_error),
-        .result_valid_o(cnn_valid),.class_id_o(cnn_class),
-        .score0_o(cnn_score0),.score1_o(cnn_score1),
-        .img_req_o(img_req_o),.img_addr_o(img_addr_o),.img_data_i(img_data_i),
-        .c1_weight_req_o(c1_weight_req_o),.c1_weight_addr_o(c1_weight_addr_o),
-        .c1_weight_data_i(c1_weight_data_i),
-        .c1_bias_req_o(c1_bias_req_o),.c1_bias_addr_o(c1_bias_addr_o),
-        .c1_bias_data_i(c1_bias_data_i),
-        .c2_weight_req_o(c2_weight_req_o),.c2_weight_addr_o(c2_weight_addr_o),
-        .c2_weight_data_i(c2_weight_data_i),
-        .c2_bias_req_o(c2_bias_req_o),.c2_bias_addr_o(c2_bias_addr_o),
-        .c2_bias_data_i(c2_bias_data_i),
-        .fc_weight_req_o(fc_weight_req_o),.fc_weight_addr_o(fc_weight_addr_o),
-        .fc_weight_data_i(fc_weight_data_i),
-        .fc_bias_req_o(fc_bias_req_o),.fc_bias_addr_o(fc_bias_addr_o),
-        .fc_bias_data_i(fc_bias_data_i)
-    );
+    generate
+        if (CNN_LANES == 1) begin : pa1
+            assign img_req_o[3:1] = 3'b0;
+            assign img_addr_o[4*IMG_AW-1:IMG_AW] = '0;
+            assign c1_weight_req_o[3:1] = 3'b0;
+            assign c1_weight_addr_o[4*C1_W_AW-1:C1_W_AW] = '0;
+            assign c2_weight_req_o[3:1] = 3'b0;
+            assign c2_weight_addr_o[4*C2_W_AW-1:C2_W_AW] = '0;
+            plantvision_tiny_cnn_pa1 #(
+                .IMG_W(IMG_W),.IMG_H(IMG_H),.C0(C0),.C1(C1),.C2(C2)
+            ) cnn (
+                .clk_50(clk_50),.rst_n(rst_n),.start_i(cnn_start),
+                .conv1_q24_i(conv1_q24_i),.conv2_q24_i(conv2_q24_i),
+                .busy_o(cnn_busy),.done_o(cnn_done),.error_o(cnn_error),
+                .result_valid_o(cnn_valid),.class_id_o(cnn_class),
+                .score0_o(cnn_score0),.score1_o(cnn_score1),
+                .img_req_o(img_req_o[0]),.img_addr_o(img_addr_o[IMG_AW-1:0]),.img_data_i(img_data_i[7:0]),
+                .c1_weight_req_o(c1_weight_req_o[0]),.c1_weight_addr_o(c1_weight_addr_o[C1_W_AW-1:0]),
+                .c1_weight_data_i(c1_weight_data_i[7:0]),
+                .c1_bias_req_o(c1_bias_req_o),.c1_bias_addr_o(c1_bias_addr_o),
+                .c1_bias_data_i(c1_bias_data_i),
+                .c2_weight_req_o(c2_weight_req_o[0]),.c2_weight_addr_o(c2_weight_addr_o[C2_W_AW-1:0]),
+                .c2_weight_data_i(c2_weight_data_i[7:0]),
+                .c2_bias_req_o(c2_bias_req_o),.c2_bias_addr_o(c2_bias_addr_o),
+                .c2_bias_data_i(c2_bias_data_i),
+                .fc_weight_req_o(fc_weight_req_o),.fc_weight_addr_o(fc_weight_addr_o),
+                .fc_weight_data_i(fc_weight_data_i),
+                .fc_bias_req_o(fc_bias_req_o),.fc_bias_addr_o(fc_bias_addr_o),
+                .fc_bias_data_i(fc_bias_data_i)
+            );
+        end else if (CNN_LANES == 4) begin : pa2
+            plantvision_tiny_cnn_pa2 #(
+                .IMG_W(IMG_W),.IMG_H(IMG_H),.C0(C0),.C1(C1),.C2(C2)
+            ) cnn (
+                .clk_50(clk_50),.rst_n(rst_n),.start_i(cnn_start),
+                .conv1_q24_i(conv1_q24_i),.conv2_q24_i(conv2_q24_i),
+                .busy_o(cnn_busy),.done_o(cnn_done),.error_o(cnn_error),
+                .result_valid_o(cnn_valid),.class_id_o(cnn_class),
+                .score0_o(cnn_score0),.score1_o(cnn_score1),
+                .img_req_o(img_req_o),.img_addr_o(img_addr_o),.img_data_i(img_data_i),
+                .c1_weight_req_o(c1_weight_req_o),.c1_weight_addr_o(c1_weight_addr_o),
+                .c1_weight_data_i(c1_weight_data_i),
+                .c1_bias_req_o(c1_bias_req_o),.c1_bias_addr_o(c1_bias_addr_o),
+                .c1_bias_data_i(c1_bias_data_i),
+                .c2_weight_req_o(c2_weight_req_o),.c2_weight_addr_o(c2_weight_addr_o),
+                .c2_weight_data_i(c2_weight_data_i),
+                .c2_bias_req_o(c2_bias_req_o),.c2_bias_addr_o(c2_bias_addr_o),
+                .c2_bias_data_i(c2_bias_data_i),
+                .fc_weight_req_o(fc_weight_req_o),.fc_weight_addr_o(fc_weight_addr_o),
+                .fc_weight_data_i(fc_weight_data_i),
+                .fc_bias_req_o(fc_bias_req_o),.fc_bias_addr_o(fc_bias_addr_o),
+                .fc_bias_data_i(fc_bias_data_i)
+            );
+        end else begin : invalid_variant
+            initial $fatal(1, "CNN_LANES must be 1 or 4");
+        end
+    endgenerate
 
     plantvision_vga_640x480 vga (
         .clk_50(clk_50),.rst_n(rst_n),

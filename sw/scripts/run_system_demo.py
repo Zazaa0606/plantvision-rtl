@@ -35,6 +35,7 @@ def main():
     ap.add_argument("--fixtures",type=Path)
     ap.add_argument("--output",type=Path,default=ROOT/"build/system_demo")
     ap.add_argument("--jobs",type=int,default=2)
+    ap.add_argument("--variant",choices=("pa1","pa2"),default="pa2")
     args=ap.parse_args(); out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
     if args.fixtures:
         fixtures=args.fixtures.resolve()
@@ -47,8 +48,12 @@ def main():
     verilator=shutil.which("verilator")
     if not verilator: raise RuntimeError("Verilator required")
     obj=out/"obj"; exe=obj/"Vplantvision_top"
+    lanes=1 if args.variant=="pa1" else 4
+    sources=RTL if lanes==4 else [*RTL,"rtl/pa1/plantvision_conv_pa1.sv",
+        "rtl/pa1/plantvision_conv1_pool_pa1.sv","rtl/pa1/plantvision_tiny_cnn_pa1.sv"]
     cmd=[verilator,"--cc","--exe","--build","--top-module","plantvision_top","--Mdir",str(obj),
-         "-j",str(args.jobs),"-Wno-fatal","-CFLAGS","-std=c++17",*[str(ROOT/p) for p in RTL],
+         "-j",str(args.jobs),"-Wno-fatal",f"-GCNN_LANES={lanes}",
+         "-CFLAGS",f"-std=c++17 -DPLANTVISION_CNN_LANES={lanes}",*[str(ROOT/p) for p in sources],
          str(ROOT/"sw/harness/plantvision_demo.cpp")]
     with (out/"compile.log").open("wb") as log:
         subprocess.run(cmd,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=360)
