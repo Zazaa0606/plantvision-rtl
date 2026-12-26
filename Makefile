@@ -6,6 +6,7 @@
 # make sim-pa2-pool  - independent 4-lane Conv1 streaming pool test
 # make sim-pa2-full  - developer full 4-MAC CNN scalar/PyTorch regression
 # make sim-pa2-independent - independently written full-CNN scalar reference
+# make sim-ordered-mac - ordered INT32 cancellation in both PA1 and PA2
 # make synth         - generic Yosys PA1 stats; NOT a SKY130 PPA result
 # make synth-sky130  - requires verified SKY130_LIB typical-corner .lib
 # make demo          - developer system smoke with Verilator C++ and synthetic ROMs
@@ -17,7 +18,7 @@ else
 PYTHON ?= python3
 endif
 
-.PHONY: check sim sim-small sim-pa2-conv4 sim-pa2-pool sim-pa2-full sim-pa2-independent synth synth-sky130 demo
+.PHONY: check sim sim-small sim-pa2-conv4 sim-pa2-pool sim-pa2-full sim-pa2-independent sim-ordered-mac synth synth-sky130 demo
 
 check:
 	$(PYTHON) sw/scripts/check_repo.py
@@ -39,6 +40,10 @@ sim-pa2-full:
 
 sim-pa2-independent:
 	$(PYTHON) sw/scripts/run_pa2_full_cnn_independent.py
+
+ORDERED_MAC_SIM ?= icarus
+sim-ordered-mac:
+	$(PYTHON) sw/scripts/run_ordered_mac.py --simulator $(ORDERED_MAC_SIM)
 
 synth:
 	$(PYTHON) sw/scripts/run_synth.py --flow generic
