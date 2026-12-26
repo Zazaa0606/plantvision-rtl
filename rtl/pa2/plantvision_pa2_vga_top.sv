@@ -105,6 +105,6 @@ module plantvision_pa2_vga_top #(
         .red_o(vga_red_o),.green_o(vga_green_o),
         .blue_o(vga_blue_o),.pixel_tick_o(vga_pixel_tick_o),
         .x_o(unused_vga_x),.y_o(unused_vga_y),
-        .active_o(unused_vga_active)
+        .active_o(unused_vga_active),.display_state_o()
     );
 endmodule
