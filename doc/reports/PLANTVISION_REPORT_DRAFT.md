@@ -1,7 +1,7 @@
 # PlantVision RTL — Báo cáo kỹ thuật dự thảo
 **Môn Mạch số | 23/12/2026 | Chưa nghiệm thu V1.0**
 
-Bố cục 12 chương là đề xuất từ đặc tả v0.3 và hồ sơ kiểm thử. Mốc RTL được đối chiếu là PR #23, commit `c4484fbc32cf113990ab95eb1e0bdaa90116c43e`; nghiệm thu ROM trained được báo cáo tại PR #24, commit `4ea5db326e9ec6f9f95d12044e789761b4115cdd` (chỉ thêm verifier/testbench). Đây là cập nhật hồ sơ dựa trên các lần chạy đã ghi nhận, không phải lần chạy mô phỏng/PPA mới. Không thay thế mẫu báo cáo của giảng viên; chưa điền thông tin thành viên hoặc chữ ký nghiệm thu chưa xác nhận.
+Bố cục 12 chương là đề xuất từ đặc tả v0.3 và hồ sơ kiểm thử. Mốc RTL được đối chiếu là PR #23, commit `c4484fbc32cf113990ab95eb1e0bdaa90116c43e`; nghiệm thu ROM trained được báo cáo tại PR #24, commit `4ea5db326e9ec6f9f95d12044e789761b4115cdd` (chỉ thêm verifier/testbench). Ngày 26/12/2026, nhóm bổ sung kiểm thử số học tại `998b33f` và kiểm tra kết nối B1 trên nhánh riêng `e225155`. Các số liệu PPA vẫn giữ theo mốc cũ. Không thay thế mẫu báo cáo của giảng viên; chưa điền thông tin thành viên hoặc chữ ký nghiệm thu chưa xác nhận.
 
 ## Chương 1. Đặt vấn đề và mục tiêu
 Thiết kế phần cứng số suy luận CNN nhỏ trên ảnh lá 32×32 RGB, phân biệt HEALTHY và DISEASED, hiển thị ảnh và kết quả qua VGA. Mục tiêu là kiểm chứng số học nguyên, điều khiển tuần tự, tổ chức bộ nhớ và đánh đổi giữa 1 MAC và 4 MAC. Không huấn luyện trên RTL; không tuyên bố khả năng chẩn đoán nông nghiệp thực tế. Giảng viên đã duyệt hướng đề tài, chưa đồng nghĩa phê duyệt mọi quyết định kỹ thuật.
@@ -16,7 +16,9 @@ Pilot tomato__healthy (class 0) và tomato__early_blight (class 1) từ PlantVil
 CHW 3×32×32 → Conv1 3×3 SAME 4×32×32 → ReLU/Q24 → MaxPool 2×2 4×16×16 → Conv2 3×3 SAME 8×16×16 → ReLU/Q24 → GAP 8 giá trị → FC 2 score → Argmax. Tổng 412 weights (108+288+16), 14 bias (4+8+2), hai hệ số Q24. MAC danh nghĩa 184.336/ảnh; số tích không thuộc padding theo hình học 173.760. MAC không đồng nhất với chu kỳ. Argmax hòa điểm chọn class 0.
 
 ## Chương 5. Số học fixed-point và ROM
-Pixel U8 chuyển signed INT8 bằng pixel−128. Weight S8 đối xứng, bias và accumulator INT32; RTL và verifier scalar của Long kiểm tra overflow theo thứ tự cộng dồn, không im lặng wrap. ReLU/quantization: q=min(127,floor((max(acc,0)*M+2^23)/2^24)), M dương, tích trung gian đủ rộng. Pilot M=9206 và 14487. GAP nominal (sum+128)/256. FC giữ score nguyên, không diễn giải thành confidence %. ROM ngoài CHW/OIHW, phản hồi một chu kỳ cho CNN. Hợp đồng vẫn cần D1 phê duyệt: Python reference vector hóa hiện kiểm tra tổng cuối, trong khi RTL yêu cầu phát hiện cả prefix overflow rồi triệt tiêu; chính sách scale khi toàn bộ weights bằng 0 cũng chưa chốt. Không dùng kết quả hai mẫu TRAIN để suy ra đã kiểm chứng đủ các biên số học.
+Pixel U8 chuyển signed INT8 bằng pixel−128. Weight S8 đối xứng, bias và accumulator INT32; RTL và verifier scalar của Long kiểm tra overflow theo thứ tự cộng dồn, không im lặng wrap. ReLU/quantization: q=min(127,floor((max(acc,0)*M+2^23)/2^24)), M dương, tích trung gian đủ rộng. Pilot M=9206 và 14487. GAP nominal (sum+128)/256. FC giữ score nguyên, không diễn giải thành confidence %. ROM ngoài CHW/OIHW, phản hồi một chu kỳ cho CNN. Ở bản cũ, Python chỉ kiểm tra tổng cuối tại Conv và FC. Từ `998b33f`, Python bắt đầu bằng bias và kiểm tra giới hạn INT32 sau từng lần cộng theo thứ tự của mạch. Ví dụ, MAX + 1 − 1 phải báo tràn ngay ở phép cộng đầu, còn MAX − 1 + 1 hợp lệ. Quy tắc tương tự áp dụng ở biên âm.
+
+**Khi cả lớp có trọng số bằng 0.** Cả hai cách đều cho trọng số nguyên bằng 0. Với scale đầu vào 1/128, bias 0 và scale đầu ra 1/127, bản #7 (`a86c220`) dùng scale trọng số 1/127 nên M = 131072. Bản hiện hành dùng ngưỡng 10⁻¹², khiến M làm tròn thành 0 và bị từ chối. Nếu scale đầu ra cũng là 10⁻¹² thì bản hiện hành cho M = 131072 và đầu ra 0, còn #7 vượt giới hạn M. Với bias = 1 và scale trọng số 10⁻¹², bias nguyên vượt INT32 ở cả Conv và FC. Đề xuất giữ ngưỡng hiện hành và từ chối trường hợp không biểu diễn được. Nhóm cần duyệt chính sách D1 trước khi chốt. Không tự thay scale hoặc ép M lên 1.
 
 ## Chương 6. Thiết kế RTL và điều khiển
 PA1 tích lũy tuần tự; PA2 xử lý bốn tap song song khi phù hợp. Controller đọc ROM, điều phối Conv1, Pool, Conv2, GAP và FC; done một chu kỳ. CNN e22f47e: banked pool 4 bank, shared Conv và Q24, FSM rút gọn, parallel prefix giữ kiểm tra overflow, thanh ghi định tuyến lớp và mask ROM. Bank=(9*c+3*y+x)%4 tránh xung đột nhóm bốn tap hợp lệ theo hình học đã kiểm tra. Phân biệt tối ưu RTL với sửa fanout trên netlist sau mapping.
@@ -45,7 +47,18 @@ Tại PR #24, Long báo cáo kiểm tra hash 27/27 tệp bàn giao và RGB→CHW
 
 Các lần chạy của Long trên c4484fb: `make check` 8/8 policy, `make sim`, `make sim-pa2-independent` (13 ca, 14.688 kiểm tra), `make sim-pa2-conv4`, `make sim-pa2-pool`, `make synth` (generic PA1), `make demo` và Python VGA timing 6/6 đều báo PASS. GitHub checks #23 và #24 được Long báo 16/16 thành công; CI synthetic không thay thế ROM trained local. Trước đó có gate-level zero-delay Verilator trên candidate CNN, không suy ra four-state/SDF, formal equivalence hay physical signoff.
 
-T02/T03/T04/T09 còn cần Long so khớp chính sách all-zero weight scale và kiểm chứng có hệ thống prefix overflow/cancellation giữa PA1/PA2 (đặc biệt Conv2, FC). Đã có các ca directed overflow ở baseline, không yêu cầu chạy lại ca đã có nếu bằng chứng phù hợp. Các gate D0–D5 vẫn cần quyết định và human review.
+**Bổ sung ngày 26/12, Issue #1, T02/T03/T04/T09.** Dùng ảnh tổng hợp 4×4, 3/4/8 kênh, ROM trả dữ liệu sau một chu kỳ. Conv kiểm tra cặp vị trí 4–5 trong cùng nhóm và 7–8 qua hai nhóm của PA2. FC kiểm tra riêng từng điểm. Mỗi ca tràn phải báo lỗi đúng lớp, DONE một chu kỳ và không công bố kết quả hợp lệ. Sau mỗi lỗi, chạy ca hợp lệ mà không reset để kiểm tra phục hồi.
+
+| Khối | Phải báo tràn | Phải hợp lệ | PA1 | PA2 |
+|---|---:|---:|---:|---:|
+| Conv1 | 4 | 4 | 8/8 | 8/8 |
+| Conv2 | 4 | 4 | 8/8 | 8/8 |
+| FC, hai điểm | 4 | 4 | 8/8 | 8/8 |
+| Tổng | 12 | 12 | 24/24 | 24/24 |
+
+Icarus và Verilator cho cùng kết quả trên 48 lượt. Đây là cùng bộ ca chạy lại bằng hai công cụ. Trước khi sửa, Python bỏ sót 12/12 ca tràn. Sau sửa, bộ INT8 đạt 14/14 bài và toàn bộ `sw/model` đạt 72/72 bài. Trên hai mẫu TRAIN cũ, Python sau sửa khớp bản tính từng bước ở cả hai điểm và nhãn. Các kết quả này chỉ bao phủ những trường hợp đã thử.
+
+**B1, nhánh riêng `e225155`.** Lint xác định hai cổng chưa khai báo kết nối. Conv1 độc lập đặt `layer2_i=0`. Khối VGA cũ khai báo rõ đầu ra `display_state_o` được để trống. Với `plantvision_top`, số cảnh báo PINMISSING giảm từ 2 xuống 0. Còn 51 cảnh báo mở rộng và 16 cảnh báo thu hẹp độ rộng bit. Kiểm tra kết nối đạt, chưa thể coi toàn bộ lint sạch. Kiểm tra cấu trúc, mô phỏng PA1, PA2 Pool và demo 11 khung hình đều đạt. Hai dòng này nằm ngoài bản RTL dùng cho bảng kiểm tra tràn ở trên.
 
 ## Chương 10. PPA và đánh đổi
 So sánh chính dùng cùng full-system `plantvision_top` tại c4484fb, Yosys 0.33 / OpenSTA 2.0.17, SKY130HD TT 25°C/1,8 V, cùng clock lý tưởng 20 ns và IO constraints. Các netlist được buffer theo cùng chính sách; external ROM nằm ngoài mapping.
@@ -82,17 +95,39 @@ python3 sw/scripts/run_system_demo.py --variant pa1 --output build/system_demo_p
 python3 sw/scripts/run_system_demo.py --variant pa2 --output build/system_demo_pa2
 ```
 
-Với ROM trained đã được phép truy cập, chạy hai biến thể với `--fixtures <private-fixtures>` và output riêng PA1/PA2 ngoài Git. Trên PR #24, chạy `python3 sw/scripts/verify_trained_system.py --fixtures <private-fixtures> --runs <private-output>` (thêm `--rtl-root <clean-c4484fb>` nếu cần). Không commit ROM, ảnh, capture, trace hoặc dữ liệu riêng. Xem AI_ERROR_LOG.md. Các lệnh trên được ghi lại từ bằng chứng, không phải lần chạy mới khi cập nhật báo cáo này.
+Với ROM trained đã được phép truy cập, chạy hai biến thể với `--fixtures <private-fixtures>` và output riêng PA1/PA2 ngoài Git. Trên PR #24, chạy `python3 sw/scripts/verify_trained_system.py --fixtures <private-fixtures> --runs <private-output>` (thêm `--rtl-root <clean-c4484fb>` nếu cần). Không commit ROM, ảnh, capture, trace hoặc dữ liệu riêng. Xem AI_ERROR_LOG.md. Các lệnh trên mô tả mốc nghiệm thu ROM trước đó.
+
+Lệnh bổ sung trên PR #24 (`998b33f`, Bash, Python 3.12.3, PyTorch 2.16.0+cpu, Icarus 12.0). Testbench mới chạy riêng với hai cấu hình. `make sim` chỉ chạy bộ PA1 có sẵn.
+
+```bash
+set -e
+python3 -m unittest discover -s sw/model -p 'test_int8_reference.py' -v
+for v in pa1 pa2; do
+  flag=
+  if [ "$v" = pa1 ]; then flag=-DPA1; fi
+  out=$(mktemp)
+  iverilog -g2012 -Wall $flag -s tb_ordered_mac -o "$out" rtl/{common,pa1,pa2}/*.sv tb/tb_ordered_mac.sv
+  vvp "$out"
+  rm -f "$out"
+done
+```
+
+Kiểm tra B1 trên `e225155` với Verilator 5.020. Cờ `-Werror-PINMISSING` buộc lệnh thất bại nếu còn thiếu cổng.
+
+```bash
+verilator --lint-only -Wno-fatal -Werror-PINMISSING --top-module plantvision_top rtl/{common,pa1,pa2}/*.sv
+make check sim-pa2-pool demo sim
+```
 
 Chuỗi review ứng viên tại 23/12: #6 → #8 → #9–#18 → #20–#23 → #24; #4/#5/#7/#19 là các nhánh song song, phải đối chiếu phần đã được tiếp nhận trước khi quyết định xử lý để tránh merge trùng. #22 đã tích hợp các file policy/VGA timing reference của phạm vi #4/#5; #21 thay luồng VGA-only bằng demo CNN→VGA. Không tự đóng hoặc merge PR nào; chọn nhánh đưa về main sau khi nhóm review và gate đã đạt.
 
 ## Chương 12. Kết luận và phần chưa nghiệm thu
-Prototype đã chứng minh CNN INT8 RTL + VGA với pilot và 2 mẫu TRAIN tạm thời trên cả PA1/PA2, qua developer demo và báo cáo nghiệm thu triển khai độc lập của Long. Không tuyên bố model accuracy từ hai mẫu hoặc khả năng chẩn đoán thực tế. Trạng thái: D0/D1 chưa freeze (mapping/split/duplicate audit, model/numerical contract), review D2–D4 chưa phê duyệt chính thức (gồm ROM/snapshot policy, formal human review), D5 mới có pre-layout STA và công suất ước lượng. Hoàn tất zero-weight scale và ordered overflow/cancellation, review PR #24, đối chiếu nhánh song song và phê duyệt của nhóm trước Spec V1.0/merge. Không thay đổi spec gốc, không tuyên bố FPGA/ASIC/physical signoff.
+Prototype đã chứng minh CNN INT8 RTL + VGA với pilot và 2 mẫu TRAIN tạm thời trên cả PA1/PA2, qua developer demo và báo cáo nghiệm thu triển khai độc lập của Long. Không tuyên bố model accuracy từ hai mẫu hoặc khả năng chẩn đoán thực tế. Trạng thái: D0/D1 chưa freeze (mapping/split/duplicate audit, model/numerical contract), review D2–D4 chưa phê duyệt chính thức (gồm ROM/snapshot policy, formal human review), D5 mới có pre-layout STA và công suất ước lượng. Đã đối chiếu hai cách chọn scale và bổ sung kiểm tra tràn theo thứ tự. Cần duyệt đề xuất scale, review PR #24 và B1, đối chiếu nhánh song song và phê duyệt của nhóm trước Spec V1.0/merge. Không thay đổi spec gốc, không tuyên bố FPGA/ASIC/physical signoff.
 
 ## Hồ sơ tham chiếu cục bộ
 - doc/spec/PlantVision_RTL_SPEC_v0.3.md và doc/design/SYSTEM_DEMO_EXPERIMENT.md
 - D:/PlantVision_Handoff_20261213/PPA_Comparison_20261213.md
 - HANDOFF_INDEX.json; SYSTEM_DEMO_FINAL_20261213.json; TRAINED_MODEL_HANDOFF_20261213.md; SYSTEM_UI_E3_20261213.json; evidence ZIP có manifest.
-- [Issue #1: trained-ROM independent replay của Long](https://github.com/Zazaa0606/plantvision-rtl/issues/1#issuecomment-7957329847); [PR #24](https://github.com/Zazaa0606/plantvision-rtl/pull/24); [các điểm còn thiếu](https://github.com/Zazaa0606/plantvision-rtl/issues/1#issuecomment-7990462598).
+- [Issue #1: trained-ROM independent replay của Long](https://github.com/Zazaa0606/plantvision-rtl/issues/1#issuecomment-7957329847); [PR #24](https://github.com/Zazaa0606/plantvision-rtl/pull/24); [yêu cầu bổ sung](https://github.com/Zazaa0606/plantvision-rtl/issues/1#issuecomment-7990462598).
 - [PR #23: common top, full-system developer evidence](https://github.com/Zazaa0606/plantvision-rtl/pull/23#issuecomment-7752505936); [input-VCD-informed PPA](https://github.com/Zazaa0606/plantvision-rtl/pull/23#issuecomment-7752819160).
 - [Issue #2](https://github.com/Zazaa0606/plantvision-rtl/issues/2) CNN/PPA; [Issue #3](https://github.com/Zazaa0606/plantvision-rtl/issues/3) VGA/integration. Báo cáo PASS theo phạm vi không phải formal approval.
