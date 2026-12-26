@@ -1,0 +1,32 @@
+name: ordered-mac-regression
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  ordered-mac:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        simulator: [icarus, verilator]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install simulators and compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog verilator make g++
+      - name: Check ordered INT32 overflow and cancellation in PA1/PA2
+        run: make sim-ordered-mac ORDERED_MAC_SIM=${{ matrix.simulator }}
+      - name: Scope
+        run: echo "Synthetic 48-case ordered MAC regression; no trained model data, physical timing or human acceptance."
