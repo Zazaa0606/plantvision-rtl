@@ -157,7 +157,7 @@ module plantvision_conv1_pool_pa2 #(
         ) conv (
             .clk_50(clk_50),
             .rst_n(rst_n),
-            .start_i(conv_start),
+            .start_i(conv_start), .layer2_i(1'b0),
             .busy_o(conv_busy),
             .done_o(conv_done),
             .error_o(conv_error),
