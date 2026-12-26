@@ -69,6 +69,22 @@ def checked_int32(x: torch.Tensor) -> torch.Tensor:
     return x
 
 
+def _ordered_mac(inputs: torch.Tensor, weights: torch.Tensor, bias: torch.Tensor) -> torch.Tensor:
+    """Compute [batch, output, position] with the RTL's bias-first MAC order.
+
+    Inputs are [batch, tap, position], weights [output, tap], bias [output].
+    Keep batches and positions vectorized but check each INT32 prefix before
+    later products can cancel it. Products of signed bytes fit in INT64.
+    """
+    if weights.shape[1] != inputs.shape[1] or weights.shape[0] != bias.numel():
+        raise ValueError("MAC shape mismatch")
+    acc = checked_int32(bias).to(torch.int64).reshape(1, -1, 1)
+    for tap in range(inputs.shape[1]):
+        product = inputs[:, tap:tap + 1, :] * weights[None, :, tap, None]
+        acc = checked_int32(acc + product)
+    return acc
+
+
 def symmetric_weight(weight: torch.Tensor) -> tuple[torch.Tensor, float]:
     """Offline quantize a tensor using one symmetric positive scale."""
     magnitude = float(weight.detach().abs().max().item())
@@ -195,12 +211,10 @@ def integer_conv_relu(inputs: torch.Tensor, layer: QuantizedConv) -> torch.Tenso
         int(layer.weights.min()) < -127 or int(layer.weights.max()) > 127
     ):
         raise ValueError("Weight value must fit symmetric signed INT8")
-    checked_int32(layer.bias)
     n, _, height, width = inputs.shape
     patches = F.unfold(inputs.to(torch.float32), kernel_size=3, padding=1).to(torch.int64)
     weights = layer.weights.reshape(layer.weights.shape[0], -1)
-    acc = torch.matmul(weights.unsqueeze(0), patches)
-    acc = checked_int32(acc + layer.bias.reshape(1, -1, 1))
+    acc = _ordered_mac(patches, weights, layer.bias)
     positive = torch.clamp(acc, min=0)
     # With both terms bounded by INT32_MAX, their product fits signed INT64.
     requant = rounded_divide(positive * layer.multiplier, 1 << SHIFT)
@@ -238,7 +252,5 @@ def integer_predict(
     a2 = integer_conv_relu(pooled, network.conv2)
     sums = a2.sum(dim=(2, 3))
     gap = rounded_divide(sums, a2.shape[2] * a2.shape[3]).clamp(0, 127)
-    scores = checked_int32(
-        torch.matmul(gap, network.fc.weights.T) + network.fc.bias
-    )
+    scores = _ordered_mac(gap.unsqueeze(-1), network.fc.weights, network.fc.bias).squeeze(-1)
     return scores.argmax(dim=1), scores

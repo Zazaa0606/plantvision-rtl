@@ -24,6 +24,7 @@ from int8_reference import (
     integer_conv_relu,
     integer_predict,
     quantize_conv,
+    quantize_fc,
     rounded_divide,
     symmetric_weight,
 )
@@ -59,6 +60,68 @@ class IntegerReferenceTests(unittest.TestCase):
         self.assertGreater(activation_scale(0), 0)
         with self.assertRaises(ValueError):
             activation_scale(-1)
+
+    def test_zero_weight_policy(self) -> None:
+        """Exercise the existing floor, zero Q24, bias bounds and a sparse control."""
+        conv = nn.Conv2d(1, 1, 3, padding=1)
+        fc = nn.Linear(2, 2)
+        with torch.no_grad():
+            for layer in (conv, fc):
+                layer.weight.zero_()
+                layer.bias.zero_()
+                values, scale = symmetric_weight(layer.weight)
+                self.assertEqual(scale, 1e-12)
+                self.assertFalse(values.any())
+            with self.assertRaisesRegex(ValueError, "Q24 multiplier"):
+                quantize_conv(conv, 1 / 128, 1 / 127)
+            zero = quantize_conv(conv, 1 / 128, activation_scale(0))
+            self.assertEqual(zero.multiplier, 131072)
+            self.assertFalse(integer_conv_relu(torch.ones((1, 1, 2, 2), dtype=torch.int64), zero).any())
+            self.assertEqual(quantize_fc(fc, 1 / 128).score_scale, 1e-12 / 128)
+            for layer in (conv, fc):
+                layer.bias.fill_(1.0)
+            with self.assertRaises(OverflowError):
+                quantize_conv(conv, 1 / 128, 1 / 127)
+            with self.assertRaises(OverflowError):
+                quantize_fc(fc, 1 / 128)
+            fc.weight[0, 0] = 1.0
+            self.assertEqual(symmetric_weight(fc.weight)[1], 1 / 127)
+
+    def test_ordered_cancellation(self) -> None:
+        """Mirror the RTL vectors. The same final sum can be legal or overflow."""
+        image = torch.full((1, 3, 4, 4), 1 / 128)
+        for stage, tap in ((0, 4), (0, 7), (1, 4), (1, 7), (2, 0), (3, 0)):
+            for sign in (-1, 1):
+                for abort in (True, False):
+                    with self.subTest(stage=stage, tap=tap, sign=sign, abort=abort):
+                        c1 = QuantizedConv(torch.zeros(4, 3, 3, 3, dtype=torch.int64),
+                                           torch.ones(4, dtype=torch.int64), 1 << SHIFT, 1.0)
+                        c2 = QuantizedConv(torch.zeros(8, 4, 3, 3, dtype=torch.int64),
+                                           torch.ones(8, dtype=torch.int64), 1 << SHIFT, 1.0)
+                        fc = QuantizedFC(torch.zeros(2, 8, dtype=torch.int64),
+                                         torch.zeros(2, dtype=torch.int64), 1.0)
+                        target = (c1, c2, fc, fc)[stage]
+                        channel = int(stage == 3)
+                        limit = INT32_MAX if sign == 1 else -INT32_MAX - 1
+                        target.bias[channel] = limit
+                        delta = sign if abort else -sign
+                        weights = target.weights[channel].view(-1)
+                        weights[tap], weights[tap + 1] = delta, -delta
+                        # The left tap is padding at x=0. At the right edge it
+                        # keeps every final sum legal despite the missing tap.
+                        if stage < 2 and abort:
+                            weights[tap - 1] = -delta
+                        net = QuantizedTinyCNN(c1, c2, fc)
+                        if abort:
+                            with self.assertRaisesRegex(OverflowError, "INT32"):
+                                integer_predict(net, image)
+                        else:
+                            pred, scores = integer_predict(net, image)
+                            expected = [0, 0]
+                            if stage >= 2:
+                                expected[channel] = limit
+                            self.assertEqual(scores.tolist(), [expected])
+                            self.assertEqual(pred.item(), int(expected[1] > expected[0]))
 
     def test_convolution_signed_bias_relu_and_saturation(self) -> None:
         """Match a hand-computed center-tap convolution at image boundaries."""
